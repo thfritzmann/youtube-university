@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "YouTube University"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 #: GitHub repository whose Releases power in-app updates (``owner/name``).
 GITHUB_REPO = "thfritzmann/youtube-university"

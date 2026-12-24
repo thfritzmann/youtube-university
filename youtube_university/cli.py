@@ -5,6 +5,7 @@ Examples::
     python -m youtube_university.cli search "organic chemistry"
     python -m youtube_university.cli topics 9780073523323
     python -m youtube_university.cli create "Organic Chemistry" --book 9780073523323
+    python -m youtube_university.cli create "Reading list" --book-file isbns.txt
     python -m youtube_university.cli list
     python -m youtube_university.cli update <playlist-id-or-name>
     python -m youtube_university.cli update-all --due
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any, Optional, Sequence
 
 from . import __version__, config
-from .isbn import normalize_isbn
+from .isbn import load_isbn_file, normalize_isbn
 from .models import Book, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
 from .storage import Storage
@@ -130,17 +131,31 @@ def _cmd_isbn(args: argparse.Namespace) -> int:
     return 0
 
 
-def _resolve_books(engine: PlaylistEngine, refs: Sequence[str], quiet: bool = False) -> list[Book]:
+def _resolve_books(
+    engine: PlaylistEngine, refs: Sequence[str], quiet: bool = False, skip_missing: bool = False
+) -> list[Book]:
+    """Resolve ISBNs / search phrases to books.
+
+    With ``skip_missing`` unresolved references are reported and skipped instead
+    of aborting (used for bulk ISBN lists, where a few may be unknown to the
+    metadata sources).
+    """
     books: list[Book] = []
     for ref in refs:
         isbn13, isbn10 = normalize_isbn(ref)
         if isbn13 or isbn10:
             book = engine.finder.lookup_isbn(ref)
             if book is None:
+                if skip_missing:
+                    print(f"Skipping ISBN {ref}: no metadata found.")
+                    continue
                 raise EngineError(f"No book found for ISBN {ref}.")
         else:
             results = engine.finder.search(ref, limit=1)
             if not results:
+                if skip_missing:
+                    print(f"Skipping {ref!r}: no textbook found.")
+                    continue
                 raise EngineError(f"No textbook found for {ref!r}.")
             book = results[0]
             if not quiet:
@@ -149,9 +164,34 @@ def _resolve_books(engine: PlaylistEngine, refs: Sequence[str], quiet: bool = Fa
     return books
 
 
+def _collect_book_refs(args: argparse.Namespace) -> tuple[list[str], bool]:
+    """Combine ``--book`` values with the ISBNs found in ``--book-file`` files.
+
+    Returns ``(refs, from_files)`` where ``from_files`` is True when at least
+    one file contributed ISBNs.
+    """
+    refs: list[str] = list(getattr(args, "book", None) or [])
+    from_files = False
+    for path in getattr(args, "book_file", None) or []:
+        try:
+            isbns, invalid = load_isbn_file(path)
+        except OSError as exc:
+            raise EngineError(f"Could not read ISBN list {path}: {exc}") from exc
+        if invalid:
+            shown = ", ".join(invalid[:5]) + (" …" if len(invalid) > 5 else "")
+            print(f"Ignoring {len(invalid)} invalid ISBN(s) in {path}: {shown}")
+        print(f"Loaded {len(isbns)} ISBN(s) from {path}.")
+        if isbns:
+            from_files = True
+        refs.extend(isbns)
+    return refs, from_files
+
+
 def _cmd_topics(args: argparse.Namespace) -> int:
     engine = _make_engine(args)
     refs = list(args.books)
+    file_refs, from_files = _collect_book_refs(args)
+    refs.extend(file_refs)
     if args.search:
         results = engine.finder.search(args.search, limit=1)
         if not results:
@@ -159,8 +199,10 @@ def _cmd_topics(args: argparse.Namespace) -> int:
         print(f"Using: {results[0].title_with_subtitle()} ({results[0].display_authors})")
         refs.append(results[0].isbn or results[0].title)
     if not refs:
-        raise EngineError("Provide at least one ISBN or --search QUERY.")
-    books = _resolve_books(engine, refs)
+        raise EngineError("Provide at least one ISBN, --book-file FILE or --search QUERY.")
+    books = _resolve_books(engine, refs, skip_missing=from_files)
+    if not books:
+        raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
     enriched = [engine.finder.enrich(b) for b in books]
     topics = extract_topics(enriched, max_topics=args.max_topics, queries_per_topic=args.queries_per_topic)
     if args.json:
@@ -176,7 +218,12 @@ def _cmd_topics(args: argparse.Namespace) -> int:
 
 def _cmd_create(args: argparse.Namespace) -> int:
     engine = _make_engine(args)
-    books = _resolve_books(engine, args.book)
+    refs, from_files = _collect_book_refs(args)
+    if not refs:
+        raise EngineError("Provide at least one --book ISBN_OR_QUERY or --book-file FILE.")
+    books = _resolve_books(engine, refs, skip_missing=from_files)
+    if not books:
+        raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
     options = BuildOptions.from_settings(
         engine.settings,
         videos_per_topic=args.videos_per_topic,
@@ -476,6 +523,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("topics", help="Show the playlist plan (topics + queries) for books")
     p.add_argument("books", nargs="*", help="ISBNs")
+    p.add_argument("--book-file", action="append", metavar="FILE", help="Text/CSV file of ISBNs (repeatable)")
     p.add_argument("--search", help="Use the top textbook result for this query")
     p.add_argument("--max-topics", type=int, default=5)
     p.add_argument("--queries-per-topic", type=int, default=2)
@@ -484,7 +532,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("create", help="Create a playlist from one or more textbooks")
     p.add_argument("name")
-    p.add_argument("--book", action="append", required=True, metavar="ISBN_OR_QUERY")
+    p.add_argument("--book", action="append", metavar="ISBN_OR_QUERY", help="Textbook ISBN or search phrase (repeatable)")
+    p.add_argument("--book-file", action="append", metavar="FILE", help="Text/CSV file of ISBNs, one per line or comma separated (repeatable)")
     p.add_argument("--description", default="")
     p.add_argument("--videos-per-topic", type=int, default=None)
     p.add_argument("--max-videos", type=int, default=None)

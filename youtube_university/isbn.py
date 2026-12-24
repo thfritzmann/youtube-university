@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import re
-from typing import Tuple
+from pathlib import Path
+from typing import Tuple, Union
 
 _ISBN_CANDIDATE_RE = re.compile(
     r"(?:ISBN(?:-1[03])?:?\s*)?((?:97[89][\s-]?)?(?:\d[\s-]?){9}[\dXx])"
+)
+
+# Like the candidate pattern, but never crosses a line break (so lists of
+# ISBNs on consecutive lines stay separate) and never matches part of a
+# longer number.
+_ISBN_LIST_TOKEN_RE = re.compile(
+    r"(?<![\dA-Za-z])(?:ISBN(?:-1[03])?:?[ \t]*)?((?:97[89][ \t-]?)?(?:\d[ \t-]?){9}[\dXx])(?![\dXx])",
+    re.IGNORECASE,
 )
 
 
@@ -84,6 +93,44 @@ def extract_isbn(text: str) -> str:
         if isbn13 or isbn10:
             return isbn13 or isbn10
     return ""
+
+
+def parse_isbn_list(text: str) -> Tuple[list[str], list[str]]:
+    """Find every ISBN in a list of ISBNs supplied as free text.
+
+    Accepts one ISBN per line, comma / tab / space separated lists and rows
+    copied from a spreadsheet (``9780470169827, Organic Chemistry, 2007``).
+
+    Returns ``(isbns, invalid)``:
+
+    * ``isbns`` - unique valid ISBNs in input order. Each is normalised to its
+      ISBN-13 form when one exists, so an ISBN-10 and its ISBN-13 counterpart
+      count as the same book.
+    * ``invalid`` - ISBN-like numbers that failed the check-digit test.
+    """
+    isbns: list[str] = []
+    seen: set[str] = set()
+    invalid: list[str] = []
+    invalid_seen: set[str] = set()
+    for line in (text or "").splitlines():
+        for match in _ISBN_LIST_TOKEN_RE.finditer(line):
+            candidate = clean_isbn(match.group(1))
+            isbn13, isbn10 = normalize_isbn(candidate)
+            if isbn13 or isbn10:
+                key = isbn13 or isbn10
+                if key not in seen:
+                    seen.add(key)
+                    isbns.append(key)
+            elif candidate and candidate not in invalid_seen:
+                invalid_seen.add(candidate)
+                invalid.append(candidate)
+    return isbns, invalid
+
+
+def load_isbn_file(path: Union[str, Path]) -> Tuple[list[str], list[str]]:
+    """Read a text / CSV file and return :func:`parse_isbn_list` of its contents."""
+    content = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+    return parse_isbn_list(content)
 
 
 def same_isbn(a: str, b: str) -> bool:

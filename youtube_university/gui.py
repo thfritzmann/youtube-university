@@ -16,13 +16,13 @@ import threading
 import time
 import webbrowser
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Optional, Sequence
 
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from . import __version__, app_updates, config
-from .isbn import clean_isbn, normalize_isbn
+from .isbn import clean_isbn, load_isbn_file, normalize_isbn, parse_isbn_list, same_isbn
 from .models import Book, PlaylistRecord, Video, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
 from .storage import Storage
@@ -427,7 +427,9 @@ class App:
         self.search_button.grid(row=0, column=2, padx=(8, 4))
         self.isbn_button = ttk.Button(bar, text="Add by ISBN…", command=self._on_add_by_isbn)
         self.isbn_button.grid(row=0, column=3)
-        self._busy_widgets += [self.search_button, self.isbn_button]
+        self.import_isbns_button = ttk.Button(bar, text="Import ISBNs…", command=self._open_import_isbns)
+        self.import_isbns_button.grid(row=0, column=4, padx=(4, 0))
+        self._busy_widgets += [self.search_button, self.isbn_button, self.import_isbns_button]
 
         # --- results ----------------------------------------------------------
         results_frame = ttk.Frame(tab, style="Panel.TFrame")
@@ -473,7 +475,7 @@ class App:
         self.book_details = self._make_text(details_wrap, height=7)
         self.book_details.grid(row=0, column=0, sticky="ew")
         self._set_text(self.book_details, "Search for a topic (e.g. “organic chemistry”) or add a textbook by ISBN.\n"
-                                         "Double-click a result to add it, or use “＋ Add all” to add every result.")
+                                         "Double-click a result to add it, use “＋ Add all” for every result, or “Import ISBNs…” to paste a list.")
 
         # --- right column: playlist setup -----------------------------------------
         setup = ttk.Frame(tab, style="Panel.TFrame")
@@ -692,6 +694,10 @@ class App:
                     self._handle_autoupdate(event[1], event[2])
                 elif kind == "update_check":
                     self._handle_update_check(event[1], manual=bool(event[2]) if len(event) > 2 else True)
+                elif kind == "import_progress":
+                    # Bulk ISBN lookup: update the status bar silently (no log spam).
+                    self._set_progress_bar(event[2])
+                    self.status_var.set(event[1])
         except queue.Empty:
             pass
         try:
@@ -1142,6 +1148,215 @@ class App:
             self._rerender_results()
 
         self._start_task(f"lookup ISBN {isbn13 or isbn10}", target, on_success=done)
+
+    def _open_import_isbns(self) -> None:
+        """Dialog: paste or load a list of ISBNs, then import every valid one as a selected textbook."""
+        win = tk.Toplevel(self.root)
+        self._set_dialog_icon(win)
+        win.title("Import ISBNs")
+        win.configure(bg=PANEL)
+        win.geometry("640x540")
+        win.minsize(520, 420)
+        win.transient(self.root)
+        win.grab_set()
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(2, weight=1)
+
+        ttk.Label(win, text="Import a list of ISBNs", style="DialogTitle.TLabel").grid(
+            row=0, column=0, sticky="w", padx=16, pady=(14, 2)
+        )
+        ttk.Label(
+            win,
+            text="Paste ISBN-10s or ISBN-13s — one per line, or separated by commas, tabs or spaces.\n"
+                 "Rows copied from a spreadsheet or CSV work too: every ISBN found is imported.",
+            style="PanelMuted.TLabel", justify="left",
+        ).grid(row=1, column=0, sticky="w", padx=16, pady=(0, 8))
+
+        text_wrap = ttk.Frame(win, style="Card.TFrame")
+        text_wrap.grid(row=2, column=0, sticky="nsew", padx=16)
+        text_wrap.columnconfigure(0, weight=1)
+        text_wrap.rowconfigure(0, weight=1)
+        text = tk.Text(
+            text_wrap, height=14, wrap="none", bg=FIELD, fg=TEXT, insertbackground=TEXT,
+            relief="flat", borderwidth=0, highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=ACCENT, padx=10, pady=8, font=FONT_MONO,
+            selectbackground="#4a2226", selectforeground="#ffffff",
+        )
+        text.grid(row=0, column=0, sticky="nsew")
+        scroll = ttk.Scrollbar(text_wrap, orient="vertical", command=text.yview)
+        scroll.grid(row=0, column=1, sticky="ns")
+        text.configure(yscrollcommand=scroll.set)
+
+        count_var = tk.StringVar(value="No ISBNs detected yet.")
+        ttk.Label(win, textvariable=count_var, style="PanelMuted.TLabel").grid(
+            row=3, column=0, sticky="w", padx=16, pady=(6, 0)
+        )
+
+        def refresh_count(_event: Any = None) -> None:
+            valid, invalid = parse_isbn_list(text.get("1.0", "end"))
+            if not valid and not invalid:
+                count_var.set("No ISBNs detected yet.")
+                return
+            msg = f"{len(valid)} valid ISBN{'s' if len(valid) != 1 else ''} detected"
+            if invalid:
+                msg += f" · {len(invalid)} invalid will be ignored"
+            count_var.set(msg + ".")
+
+        def load_file() -> None:
+            path = filedialog.askopenfilename(
+                parent=win, title="Load a list of ISBNs",
+                filetypes=[("ISBN lists", "*.txt *.csv *.tsv"), ("All files", "*.*")],
+            )
+            if not path:
+                return
+            try:
+                content = Path(path).read_text(encoding="utf-8-sig", errors="replace")
+            except OSError as exc:
+                messagebox.showerror(config.APP_NAME, f"Could not read {path}:\n{exc}", parent=win)
+                return
+            isbns, invalid = parse_isbn_list(content)
+            text.delete("1.0", "end")
+            text.insert("1.0", content)
+            refresh_count()
+            self._add_log(
+                f"Loaded ISBN list from {Path(path).name}: {len(isbns)} valid ISBN(s)"
+                + (f", {len(invalid)} invalid ignored" if invalid else "") + ".",
+                "info",
+            )
+
+        def do_import() -> None:
+            valid, invalid = parse_isbn_list(text.get("1.0", "end"))
+            if not valid:
+                messagebox.showinfo(
+                    config.APP_NAME,
+                    "No valid ISBN-10 or ISBN-13 numbers were found.\n\n"
+                    "Paste one ISBN per line, or separate them with commas, tabs or spaces.",
+                    parent=win,
+                )
+                return
+            win.destroy()
+            self._import_isbns(valid, invalid)
+
+        footer = ttk.Frame(win, style="Panel.TFrame")
+        footer.grid(row=4, column=0, sticky="ew", padx=16, pady=12)
+        footer.columnconfigure(1, weight=1)
+        ttk.Button(footer, text="Load from file…", command=load_file).grid(row=0, column=0)
+        ttk.Button(footer, text="Cancel", command=win.destroy).grid(row=0, column=2, padx=(0, 6))
+        ttk.Button(footer, text="Import", style="Accent.TButton", command=do_import).grid(row=0, column=3)
+
+        def on_modified(_event: Any = None) -> None:
+            # Fires for every change (typing, paste, drag-drop, programmatic).
+            if text.edit_modified():
+                text.edit_modified(False)
+                refresh_count()
+
+        text.bind("<KeyRelease>", refresh_count)
+        text.bind("<<Paste>>", lambda _e: win.after(30, refresh_count))
+        text.bind("<<Modified>>", on_modified)
+        text.bind("<Control-Return>", lambda _e: (do_import(), "break")[1])
+        win.after(60, text.focus_set)
+
+    def _import_isbns(self, isbns: Sequence[str], invalid: Sequence[str] = ()) -> None:
+        """Look up a list of ISBNs in the background and add every book found to the selection."""
+        if not isbns:
+            return
+        if invalid:
+            sample = ", ".join(invalid[:8]) + ("…" if len(invalid) > 8 else "")
+            self._add_log(f"Ignored {len(invalid)} invalid ISBN(s): {sample}", "warn")
+        selected_isbns = [b.isbn for b in self.selected_books if b.isbn]
+        already: list[str] = []
+        pending: list[str] = []
+        for isbn in isbns:
+            if any(same_isbn(isbn, existing) for existing in selected_isbns):
+                already.append(isbn)
+            else:
+                pending.append(isbn)
+        if already:
+            self._add_log(f"{len(already)} ISBN(s) are already selected and were not looked up again.", "dim")
+        if not pending:
+            self._add_log("Every ISBN in the list is already selected.", "warn")
+            self.status_var.set("Every ISBN in the list is already selected.")
+            messagebox.showinfo(config.APP_NAME, "Every ISBN in the list is already selected.", parent=self.root)
+            return
+        self._add_log(f"Importing {len(pending)} ISBN(s)…", "info")
+        finder = self.engine.finder
+
+        def target(cancel: threading.Event) -> dict[str, Any]:
+            found: list[Book] = []
+            missing: list[str] = []
+            stopped = False
+            total = len(pending)
+            for idx, isbn in enumerate(pending, 1):
+                if cancel.is_set():
+                    stopped = True
+                    break
+                self.events.put((
+                    "import_progress",
+                    f"Importing ISBNs… {idx}/{total} — {isbn}",
+                    0.02 + 0.96 * (idx - 1) / total,
+                ))
+                try:
+                    book = finder.lookup_isbn(isbn)
+                except Exception as exc:  # noqa: BLE001 - one bad lookup must not abort the list
+                    self.events.put(("log", f"ISBN lookup failed for {isbn}: {exc}", "warn"))
+                    book = None
+                if book is None:
+                    missing.append(isbn)
+                else:
+                    found.append(book)
+            return {
+                "found": found, "missing": missing, "already": already,
+                "invalid": list(invalid), "stopped": stopped, "total": total,
+            }
+
+        self._start_task(f"import {len(pending)} ISBN(s)", target, on_success=self._after_isbn_import)
+
+    def _after_isbn_import(self, result: dict[str, Any]) -> None:
+        found: list[Book] = result.get("found") or []
+        missing: list[str] = result.get("missing") or []
+        already: list[str] = result.get("already") or []
+        invalid: list[str] = result.get("invalid") or []
+        added = 0
+        duplicates = 0
+        for book in found:
+            if self._is_book_selected(book):
+                duplicates += 1
+                continue
+            self.selected_books.append(book)
+            added += 1
+        if added:
+            self._render_selected_books()
+            self._add_log(f"Imported {added} textbook{'s' if added != 1 else ''} from the ISBN list.", "success")
+            if self._name_autofilled or not self.name_var.get().strip():
+                self.name_var.set(f"{self.selected_books[0].title} — Video Companion")
+                self._name_autofilled = True
+        # Show the imported books in the results list and details panel too.
+        fresh = [b for b in found if all(existing.key != b.key for existing in self.search_results)]
+        for book in reversed(fresh):
+            self.search_results.insert(0, book)
+        if fresh:
+            self._rerender_results()
+        self._set_progress_bar(0.0)
+        self.status_var.set(f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”.")
+
+        lines = [f"Imported {added} textbook{'s' if added != 1 else ''} from the ISBN list."]
+        notes: list[str] = []
+        if result.get("stopped"):
+            notes.append("The import was cancelled before every ISBN was looked up (books found so far were kept).")
+        if duplicates:
+            notes.append(f"{duplicates} book(s) were already selected.")
+        if already:
+            notes.append(f"{len(already)} ISBN(s) were already selected and not looked up again.")
+        if missing:
+            sample = ", ".join(missing[:8]) + ("…" if len(missing) > 8 else "")
+            notes.append(f"No metadata found for {len(missing)} ISBN(s): {sample}")
+        if invalid:
+            sample = ", ".join(invalid[:8]) + ("…" if len(invalid) > 8 else "")
+            notes.append(f"{len(invalid)} invalid ISBN(s) ignored: {sample}")
+        for note in notes:
+            lines.append("• " + note)
+            self._add_log(note, "warn")
+        messagebox.showinfo("ISBN import finished", "\n".join(lines), parent=self.root)
 
     def _rerender_results(self) -> None:
         self.results_tree.delete(*self.results_tree.get_children())
