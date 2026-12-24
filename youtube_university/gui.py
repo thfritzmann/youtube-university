@@ -54,6 +54,15 @@ FONT_MONO = ("Consolas", 9)
 PRIVACY_CHOICES = ("private", "unlisted", "public")
 
 
+def _asset_path(name: str) -> Optional[Path]:
+    """Locate a branding asset (icon, logo) in a source checkout or a frozen build."""
+    for parts in (("assets", name), ("packaging", "assets", name)):
+        path = config.resource_path(*parts)
+        if path.exists():
+            return path
+    return None
+
+
 def _fmt_views(count: int) -> str:
     try:
         count = int(count)
@@ -91,6 +100,7 @@ class App:
         self._busy_widgets: list[tk.Widget] = []
         self._details_playlist_id: Optional[str] = None
         self._updater: Optional[AutoUpdater] = None
+        self._logo_images: list[tk.PhotoImage] = []  # keep references alive
 
         # ---- tk vars ---------------------------------------------------------
         self.search_var = tk.StringVar()
@@ -111,6 +121,7 @@ class App:
         root.minsize(1060, 700)
 
         self._build_style()
+        self._apply_branding()
         self._build_ui()
         self._bind_shortcuts()
 
@@ -142,6 +153,7 @@ class App:
         style.configure("TFrame", background=BG)
         style.configure("Panel.TFrame", background=PANEL)
         style.configure("Header.TFrame", background="#0c0e12")
+        style.configure("Header.TLabel", background="#0c0e12")
         style.configure("Card.TFrame", background=PANEL, relief="flat")
 
         style.configure("TLabel", background=BG, foreground=TEXT, font=FONT)
@@ -296,18 +308,91 @@ class App:
         self._build_playlists_tab(self.playlists_tab)
         self._build_status_bar()
 
+    def _apply_branding(self) -> None:
+        """Give the main window the app icon: multi-size .ico on Windows, PNG elsewhere."""
+        ico = _asset_path("app.ico")
+        if ico is not None and sys.platform == "win32":
+            try:
+                self.root.iconbitmap(default=str(ico))
+                return
+            except tk.TclError:
+                pass
+        self._set_png_icon(self.root)
+
+    def _set_png_icon(self, win: tk.Misc) -> None:
+        png = _asset_path("logo-64.png") or _asset_path("logo.png")
+        if png is None:
+            return
+        try:
+            image = tk.PhotoImage(file=str(png), master=win)
+        except (tk.TclError, RuntimeError):
+            return
+        self._logo_images.append(image)
+        try:
+            win.iconphoto(True, image)
+        except tk.TclError:
+            pass
+
+    def _set_dialog_icon(self, win: tk.Toplevel) -> None:
+        """Give a dialog the app icon (the root default is not always inherited)."""
+        ico = _asset_path("app.ico")
+        if ico is not None and sys.platform == "win32":
+            try:
+                win.iconbitmap(str(ico))
+                return
+            except tk.TclError:
+                pass
+        if self._logo_images:
+            try:
+                win.iconphoto(False, *self._logo_images)
+            except tk.TclError:
+                pass
+
+    def _load_logo(self, size: int = 64) -> Optional[tk.PhotoImage]:
+        """Load the header logo (64 px PNG, falling back to a subsampled master)."""
+        path = _asset_path("logo-64.png")
+        if path is not None and size <= 64:
+            try:
+                image = tk.PhotoImage(file=str(path), master=self.root)
+                self._logo_images.append(image)
+                return image
+            except tk.TclError:
+                pass
+        master = _asset_path("logo.png")
+        if master is None:
+            return None
+        try:
+            image = tk.PhotoImage(file=str(master), master=self.root)
+            factor = max(1, round(512 / max(1, size)))
+            if factor > 1:
+                image = image.subsample(factor, factor)
+        except tk.TclError:
+            return None
+        self._logo_images.append(image)
+        return image
+
     def _build_header(self) -> None:
-        header = ttk.Frame(self.root, style="Header.TFrame", padding=(16, 12))
+        wrap = ttk.Frame(self.root, style="Header.TFrame")
+        wrap.grid(row=0, column=0, sticky="ew")
+        wrap.columnconfigure(0, weight=1)
+        header = ttk.Frame(wrap, style="Header.TFrame", padding=(18, 10))
         header.grid(row=0, column=0, sticky="ew")
         header.columnconfigure(1, weight=1)
+        tk.Frame(wrap, bg="#1f2532", height=1).grid(row=1, column=0, sticky="ew")  # hairline under the header
 
         brand = ttk.Frame(header, style="Header.TFrame")
         brand.grid(row=0, column=0, sticky="w")
-        ttk.Label(brand, text="▶  YouTube University", style="Title.TLabel").grid(row=0, column=0, sticky="w")
+        logo = self._load_logo(64)
+        if logo is not None:
+            ttk.Label(brand, image=logo, style="Header.TLabel").grid(
+                row=0, column=0, rowspan=2, sticky="w", padx=(0, 14)
+            )
+        text_col = 1 if logo is not None else 0
+        ttk.Label(brand, text="YouTube University", style="Title.TLabel").grid(row=0, column=text_col, sticky="w")
         ttk.Label(
             brand, text="Turn textbooks into living YouTube playlists",
             style="Subtitle.TLabel",
-        ).grid(row=1, column=0, sticky="w", pady=(2, 0))
+        ).grid(row=1, column=text_col, sticky="w", pady=(2, 0))
 
         account = ttk.Frame(header, style="Header.TFrame")
         account.grid(row=0, column=2, sticky="e")
@@ -778,6 +863,7 @@ class App:
     def _show_signin_help(self) -> None:
         """Explain the one-time Google Cloud setup and let the user pick the JSON file."""
         win = tk.Toplevel(self.root)
+        self._set_dialog_icon(win)
         win.title("Connect your Google account")
         win.configure(bg=PANEL)
         win.geometry("660x480")
@@ -1456,6 +1542,7 @@ class App:
         if release is None:
             return
         win = tk.Toplevel(self.root)
+        self._set_dialog_icon(win)
         win.title(f"Update available — v{result.latest}")
         win.configure(bg=PANEL)
         win.transient(self.root)
@@ -1547,6 +1634,7 @@ class App:
     # ==================================================================
     def _open_settings(self) -> None:
         win = tk.Toplevel(self.root)
+        self._set_dialog_icon(win)
         win.title("Settings")
         win.configure(bg=PANEL)
         win.transient(self.root)

@@ -4,13 +4,13 @@
 ;   program files : %LOCALAPPDATA%\Programs\YouTubeUniversity
 ;   user data     : %LOCALAPPDATA%\YouTubeUniversity\data   (settings, playlists, token)
 ;
-; Build:  makensis /DAPP_VERSION=1.0.0 packaging\installer.nsi
+; Build:  makensis /DAPP_VERSION=1.1.0 packaging\installer.nsi
 ; Produces: dist\installer\YouTubeUniversity-Setup-<version>.exe
 
 Unicode true
 
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.1.0"
 !endif
 
 !define APP_NAME "YouTube University"

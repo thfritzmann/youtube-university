@@ -12,10 +12,16 @@ from PyInstaller.utils.hooks import collect_all
 PROJECT_ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))  # noqa: F821 - SPECPATH is set by PyInstaller
 PACKAGING = os.path.join(PROJECT_ROOT, "packaging")
 
+ASSETS = os.path.join(PACKAGING, "assets")
+
 datas = [
     (os.path.join(PROJECT_ROOT, "docs", "GOOGLE_SETUP.md"), "docs"),
     (os.path.join(PROJECT_ROOT, "README.md"), "."),
     (os.path.join(PROJECT_ROOT, "client_secret.json.example"), "."),
+    # Branding assets: window icon + header logo (config.resource_path("assets", ...))
+    (os.path.join(ASSETS, "app.ico"), "assets"),
+    (os.path.join(ASSETS, "logo.png"), "assets"),
+    (os.path.join(ASSETS, "logo-64.png"), "assets"),
 ]
 binaries = []
 hiddenimports = [
