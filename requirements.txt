@@ -1,0 +1,8 @@
+# YouTube University dependencies (Python 3.10+; tkinter ships with Python)
+selenium>=4.15
+requests>=2.31
+beautifulsoup4>=4.12
+google-auth-oauthlib>=1.2
+google-api-python-client>=2.120
+# Optional fallback driver resolver for older Selenium setups
+webdriver-manager>=4.0
