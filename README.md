@@ -61,7 +61,7 @@ python -m unittest discover -s tests -t .
 ### Find Textbooks tab
 
 1. **Search** — type a subject and press *Search* (or Enter). Results show title, author, year and ISBN; select one to read its subjects and description below the list.
-2. **Add textbooks** — double-click a result or press **＋ Add selected textbook**. Use **Add by ISBN…** to add a specific edition by ISBN-10/13.
+2. **Add textbooks** — double-click a result or press **＋ Add selected textbook**. **＋ Add all** adds every textbook in the current results in one click (books already selected are skipped). Use **Add by ISBN…** to add a specific edition by ISBN-10/13.
 3. **Name the playlist** — a name is suggested from your first textbook; edit it freely.
 4. **Options** — videos per topic, maximum videos, minimum length (minutes) and privacy (`private` / `unlisted` / `public`).
 5. **Create playlist** — keep *Publish to my YouTube account* checked to create it on YouTube (ask you to create it locally if you are not signed in), then press **▶ Create playlist**. The status bar shows progress and the Activity log records every search and selection.

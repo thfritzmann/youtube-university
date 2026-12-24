@@ -439,9 +439,11 @@ class App:
         top.grid(row=0, column=0, sticky="ew", pady=(0, 6))
         top.columnconfigure(1, weight=1)
         ttk.Label(top, text="1 · Search results", style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        self.add_all_button = ttk.Button(top, text="＋ Add all", command=self._on_add_all_results)
+        self.add_all_button.grid(row=0, column=1, sticky="e", padx=(0, 6))
         self.add_selected_button = ttk.Button(top, text="＋ Add selected textbook", command=self._on_add_result)
         self.add_selected_button.grid(row=0, column=2, sticky="e")
-        self._busy_widgets.append(self.add_selected_button)
+        self._busy_widgets += [self.add_all_button, self.add_selected_button]
 
         tree_wrap = ttk.Frame(results_frame, style="Card.TFrame")
         tree_wrap.grid(row=1, column=0, sticky="nsew")
@@ -471,7 +473,7 @@ class App:
         self.book_details = self._make_text(details_wrap, height=7)
         self.book_details.grid(row=0, column=0, sticky="ew")
         self._set_text(self.book_details, "Search for a topic (e.g. “organic chemistry”) or add a textbook by ISBN.\n"
-                                         "Double-click a result to add it to your playlist.")
+                                         "Double-click a result to add it, or use “＋ Add all” to add every result.")
 
         # --- right column: playlist setup -----------------------------------------
         setup = ttk.Frame(tab, style="Panel.TFrame")
@@ -986,7 +988,7 @@ class App:
         if children:
             self.results_tree.selection_set(children[0])
             self.results_tree.focus(children[0])
-        self.status_var.set(f"Found {len(books)} textbook(s) for “{query}”. Double-click one to add it.")
+        self.status_var.set(f"Found {len(books)} textbook(s) for “{query}”. Double-click one to add it, or use “＋ Add all”.")
         self._add_log(f"Found {len(books)} textbook(s) for “{query}”.", "success")
 
     def _result_from_selection(self) -> Optional[Book]:
@@ -1035,12 +1037,45 @@ class App:
             return
         self._add_book_to_selection(book)
 
+    def _is_book_selected(self, book: Book) -> bool:
+        return any(
+            existing.key == book.key or (existing.isbn and existing.isbn == book.isbn)
+            for existing in self.selected_books
+        )
+
+    def _on_add_all_results(self) -> None:
+        """Add every textbook in the current search results to the playlist."""
+        if not self.search_results:
+            messagebox.showinfo(
+                config.APP_NAME, "Search for textbooks first — there are no results to add.", parent=self.root
+            )
+            return
+        before = len(self.selected_books)
+        skipped = 0
+        for book in self.search_results:
+            if self._is_book_selected(book):
+                skipped += 1
+                continue
+            self.selected_books.append(book)
+        added = len(self.selected_books) - before
+        if added == 0:
+            self._add_log("All textbooks in the results are already selected.", "warn")
+            self.status_var.set("All textbooks in the results are already selected.")
+            return
+        self._render_selected_books()
+        suffix = f" ({skipped} already selected)" if skipped else ""
+        self._add_log(f"Added {added} textbook{'s' if added != 1 else ''} from the search results{suffix}.", "success")
+        self.status_var.set(f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”.")
+        # Suggest a name from the first selected book until the user edits it.
+        if self._name_autofilled or not self.name_var.get().strip():
+            self.name_var.set(f"{self.selected_books[0].title} — Video Companion")
+            self._name_autofilled = True
+
     def _add_book_to_selection(self, book: Book) -> None:
-        for existing in self.selected_books:
-            if existing.key == book.key or (existing.isbn and existing.isbn == book.isbn):
-                self._add_log(f"“{book.title}” is already in the playlist.", "warn")
-                self.status_var.set("That textbook is already selected.")
-                return
+        if self._is_book_selected(book):
+            self._add_log(f"“{book.title}” is already in the playlist.", "warn")
+            self.status_var.set("That textbook is already selected.")
+            return
         self.selected_books.append(book)
         self._render_selected_books()
         self._add_log(f"Added textbook: {book.title_with_subtitle()} ({book.display_authors})", "success")
