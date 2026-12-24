@@ -113,6 +113,7 @@ class FakeYouTube:
         self.playlists = {}
         self._counter = 0
         self.fail_add_after = None
+        self.fail_all_adds = False
 
     def is_signed_in(self):
         return self.signed_in
@@ -130,6 +131,11 @@ class FakeYouTube:
             raise NotSignedIn("not signed in")
         added, failed = [], []
         entry = self.playlists[playlist_id]
+        if self.fail_all_adds:
+            return [], [
+                {"video_id": vid, "error": "YouTube API error (409): Requested entity already exists"}
+                for vid in video_ids
+            ]
         for video_id in video_ids:
             if self.fail_add_after is not None and len(entry["items"]) >= self.fail_add_after:
                 raise QuotaExceeded("quota exceeded")
@@ -450,6 +456,18 @@ class EngineTests(unittest.TestCase):
         records = self.storage.list_playlists()
         self.assertEqual(len(records), 1)
         self.assertEqual(records[0].active_count(), 2)
+        self.assertTrue(records[0].youtube_playlist_id)
+
+    def test_publish_where_no_video_could_be_added_reports_error_and_keeps_record(self):
+        self.youtube.fail_all_adds = True
+        options = BuildOptions.from_settings(self.settings, videos_per_topic=2)
+        with self.assertRaises(EngineError) as ctx:
+            self.engine.create_playlist("All failed", [BOOK], options=options, publish=True)
+        self.assertIn("only 0 of", str(ctx.exception))
+        self.assertIn("409", str(ctx.exception))
+        records = self.storage.list_playlists()
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0].active_count(), 0)
         self.assertTrue(records[0].youtube_playlist_id)
 
     def test_video_missing_on_add_is_skipped(self):

@@ -383,6 +383,10 @@ class PlaylistEngine:
             self._emit(progress, "publish", f"Adding {len(selected)} videos to YouTube…", 0.85)
             try:
                 added, failed = self.youtube.add_videos(yt_id, [v.video_id for v in selected])
+                if failed and not added:
+                    # Nothing made it onto YouTube: report it like a failed publish
+                    # instead of saving an empty "successful" playlist.
+                    raise YouTubeError(str(failed[0].get("error") or "No videos could be added."))
             except YouTubeError as exc:
                 # Partial failure: keep the record consistent with YouTube.
                 present = self._reconcile_yt_items(yt_id)
@@ -525,6 +529,11 @@ class PlaylistEngine:
                 added_entries, yt_failures = self.youtube.add_videos(
                     record.youtube_playlist_id, [v.video_id for v in selected]
                 )
+                for failure in yt_failures:
+                    log.warning(
+                        "Could not add video %s to “%s”: %s",
+                        failure.get("video_id"), record.name, failure.get("error"),
+                    )
                 item_map = {entry["video_id"]: entry["item_id"] for entry in added_entries}
                 selected = [v for v in selected if v.video_id in item_map]
                 for v in selected:

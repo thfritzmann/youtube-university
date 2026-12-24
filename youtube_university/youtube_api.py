@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import threading
+import time
 from pathlib import Path
 from typing import Any, Optional
 
@@ -26,7 +27,18 @@ VALID_PRIVACY = ("private", "unlisted", "public")
 
 
 class YouTubeError(RuntimeError):
-    """Base class for YouTube API problems."""
+    """Base class for YouTube API problems.
+
+    ``status`` is the HTTP status code when the request reached YouTube and
+    ``reason`` the machine-readable reason from the API error body (for
+    example ``409`` / ``"alreadyExists"``). Both are ``None`` / ``""`` for
+    network failures where no response was received.
+    """
+
+    def __init__(self, message: str = "", *, status: Optional[int] = None, reason: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.reason = reason
 
 
 class NotSignedIn(YouTubeError):
@@ -213,21 +225,29 @@ class YouTubeClient:
                     pass
                 if status == 401 or reason in ("authError", "unauthorized"):
                     raise NotSignedIn(
-                        "Your Google sign-in has expired or was revoked. Please sign in again."
+                        "Your Google sign-in has expired or was revoked. Please sign in again.",
+                        status=status, reason=reason,
                     ) from exc
                 if status == 403 and reason in ("quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"):
                     raise QuotaExceeded(
                         "YouTube Data API quota exceeded for today. Try again tomorrow or request a quota "
-                        "increase in Google Cloud Console."
+                        "increase in Google Cloud Console.",
+                        status=status, reason=reason,
                     ) from exc
                 if status == 403:
                     raise YouTubeError(
                         "YouTube refused the request (403). Check that the YouTube Data API v3 is enabled "
-                        f"for your Google Cloud project. Details: {content[:240]}"
+                        f"for your Google Cloud project. Details: {content[:240]}",
+                        status=status, reason=reason,
                     ) from exc
                 if status == 404:
-                    raise YouTubeError("The playlist or video was not found on YouTube (404).") from exc
-                raise YouTubeError(f"YouTube API error ({status}): {content[:300]}") from exc
+                    raise YouTubeError(
+                        "The playlist or video was not found on YouTube (404).",
+                        status=status, reason=reason,
+                    ) from exc
+                raise YouTubeError(
+                    f"YouTube API error ({status}): {content[:300]}", status=status, reason=reason
+                ) from exc
             except Exception as exc:  # network failures etc.
                 if isinstance(exc, YouTubeError):
                     raise
@@ -281,38 +301,104 @@ class YouTubeClient:
             raise YouTubeError("YouTube did not return a playlist ID.")
         return str(playlist_id)
 
+    #: Attempts per video when YouTube answers a playlist insert with a
+    #: transient conflict / backend error, and the starting backoff.
+    INSERT_ATTEMPTS = 5
+    INSERT_BACKOFF_SECONDS = 1.0
+    INSERT_BACKOFF_MAX = 8.0
+
     def add_videos(self, playlist_id: str, video_ids: list[str]) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
         """Insert videos into a playlist (one API call per video).
 
         Returns ``(added, failed)`` where each entry is
-        ``{"video_id", "item_id"}`` / ``{"video_id", "error"}``. Quota errors
-        abort immediately via :class:`QuotaExceeded`.
+        ``{"video_id", "item_id"}`` / ``{"video_id", "error"}``. Quota and
+        sign-in errors abort immediately (:class:`QuotaExceeded`,
+        :class:`NotSignedIn`); a video that cannot be added is reported in
+        ``failed`` so the rest of the batch still goes through.
+
+        Right after ``playlists.insert`` YouTube intermittently answers
+        ``409 ALREADY_EXISTS`` to the first insert(s) even though the video is
+        not in the playlist yet. Every conflict is therefore checked against
+        the playlist (1 quota unit) and, if the video really is absent,
+        retried with exponential backoff. A conflict for a video that *is* in
+        the playlist (e.g. a previous attempt succeeded but its response was
+        lost) counts as added.
         """
         service = self._get_service()
         added: list[dict[str, str]] = []
         failed: list[dict[str, str]] = []
+        seen: set[str] = set()
         for video_id in video_ids:
-            body = {
-                "snippet": {
-                    "playlistId": playlist_id,
-                    "resourceId": {"kind": "youtube#video", "videoId": video_id},
-                }
+            if not video_id or video_id in seen:
+                continue
+            seen.add(video_id)
+            item_id, error = self._insert_playlist_item(service, playlist_id, video_id)
+            if item_id is not None:
+                added.append({"video_id": video_id, "item_id": item_id})
+            else:
+                failed.append({"video_id": video_id, "error": error or "Could not add the video."})
+        return added, failed
+
+    def _insert_playlist_item(
+        self, service: Any, playlist_id: str, video_id: str
+    ) -> tuple[Optional[str], str]:
+        """Insert one video; return ``(item_id, error)``.
+
+        ``item_id`` is ``None`` when the video could not be added. Raises
+        :class:`QuotaExceeded` / :class:`NotSignedIn` immediately.
+        """
+        body = {
+            "snippet": {
+                "playlistId": playlist_id,
+                "resourceId": {"kind": "youtube#video", "videoId": video_id},
             }
+        }
+        delay = self.INSERT_BACKOFF_SECONDS
+        last_error = ""
+        for attempt in range(1, self.INSERT_ATTEMPTS + 1):
             try:
                 response = self._execute(service.playlistItems().insert(part="snippet", body=body))
-                added.append({"video_id": video_id, "item_id": str(response.get("id") or "")})
-            except QuotaExceeded:
-                raise
-            except NotSignedIn:
+                return str(response.get("id") or ""), ""
+            except (QuotaExceeded, NotSignedIn):
                 raise
             except YouTubeError as exc:
-                message = str(exc)
-                # A video that vanished / is private cannot be added; skip it.
-                if "(404)" in message or "videoNotFound" in message:
-                    failed.append({"video_id": video_id, "error": message})
-                    continue
-                raise
-        return added, failed
+                last_error = str(exc)
+                if exc.status == 409:
+                    existing = self._playlist_item_id(service, playlist_id, video_id)
+                    if existing is not None:
+                        log.info("Video %s is already in playlist %s - treating it as added.", video_id, playlist_id)
+                        return existing, ""
+                    # Not in the playlist yet: transient conflict (common right after
+                    # playlists.insert). Back off and try again.
+                elif exc.status == 404 or exc.reason == "videoNotFound":
+                    return None, last_error  # deleted / private video: cannot be added
+                elif exc.status is not None and exc.status < 500:
+                    return None, last_error  # permanent error for this particular video
+                # 5xx responses and network failures fall through to the retry below.
+                if attempt < self.INSERT_ATTEMPTS:
+                    log.info(
+                        "Adding video %s to playlist %s failed (%s); retrying in %.0fs (attempt %d/%d).",
+                        video_id, playlist_id, last_error[:160], delay, attempt, self.INSERT_ATTEMPTS,
+                    )
+                    time.sleep(delay)
+                    delay = min(delay * 2, self.INSERT_BACKOFF_MAX)
+        return None, last_error
+
+    def _playlist_item_id(self, service: Any, playlist_id: str, video_id: str) -> Optional[str]:
+        """Return the playlist item id if ``video_id`` is in the playlist, else ``None`` (1 quota unit)."""
+        try:
+            response = self._execute(
+                service.playlistItems().list(part="id", playlistId=playlist_id, videoId=video_id, maxResults=1)
+            )
+        except (QuotaExceeded, NotSignedIn):
+            raise
+        except YouTubeError as exc:
+            log.debug("Could not check playlist %s for video %s: %s", playlist_id, video_id, exc)
+            return None
+        items = response.get("items") or []
+        if items:
+            return str(items[0].get("id") or "")
+        return None
 
     def list_playlist_items(self, playlist_id: str) -> list[dict[str, Any]]:
         """Return all items of a playlist: ``[{item_id, video_id, title, position}]``."""
