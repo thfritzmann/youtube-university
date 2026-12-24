@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "YouTube University"
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 #: GitHub repository whose Releases power in-app updates (``owner/name``).
 GITHUB_REPO = "thfritzmann/youtube-university"
@@ -79,6 +79,11 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     # Application updates (GitHub Releases)
     "github_repo": GITHUB_REPO,
     "check_updates_on_launch": True,
+    # Telegram notifications when videos are added to playlists.
+    # The bot token is a secret: it belongs in the local settings file only.
+    "telegram_notifications": True,
+    "telegram_bot_token": "",
+    "telegram_chat_id": "",
 }
 
 

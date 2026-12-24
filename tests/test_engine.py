@@ -478,6 +478,72 @@ class EngineTests(unittest.TestCase):
         # the dead video is dropped; the other five selected videos remain
         self.assertEqual(record.active_count(), 5)
 
+    # -- Telegram notifications ------------------------------------------
+    def enable_telegram(self):
+        self.engine.settings["telegram_bot_token"] = "123456789:TEST-token-not-real"
+        self.engine.settings["telegram_chat_id"] = "9250414461"
+        self.engine.settings["telegram_notifications"] = True
+
+    def test_creating_a_playlist_sends_a_telegram_message(self):
+        self.enable_telegram()
+        with mock.patch("youtube_university.telegram.send_message", return_value={"ok": True}) as send:
+            record = self.make(name="Organic Chemistry Companion", publish=True)
+        self.assertEqual(send.call_count, 1)
+        args = send.call_args[0]
+        self.assertEqual(args[0], "123456789:TEST-token-not-real")
+        self.assertEqual(args[1], "9250414461")
+        self.assertIn("new playlist “Organic Chemistry Companion” with 6 videos", args[2])
+        self.assertIn(record.youtube_playlist_id, args[2])
+
+    def test_updates_notify_only_when_videos_are_actually_added(self):
+        record = self.make()  # created while Telegram is off
+        self.enable_telegram()
+        with mock.patch("youtube_university.telegram.send_message", return_value={"ok": True}) as send:
+            self.assertEqual(self.engine.update_playlist(record.id), [])
+            self.assertEqual(send.call_count, 0)  # nothing new -> no message
+            self.scraper.results["Organic Chemistry lecture"].append(
+                vid("oc5", "Organic Chemistry Lecture 4: Spectroscopy", "NewChan", 40_000)
+            )
+            added = self.engine.update_playlist(record.id)
+        self.assertEqual([v.video_id for v in added], ["oc5"])
+        self.assertEqual(send.call_count, 1)
+        text = send.call_args[0][2]
+        self.assertIn("1 new video added to “Organic Chemistry Companion”", text)
+        self.assertIn("Organic Chemistry Lecture 4: Spectroscopy — NewChan", text)
+        self.assertIn("https://youtu.be/oc5", text)
+
+    def test_previewing_an_update_does_not_notify(self):
+        record = self.make()
+        self.enable_telegram()
+        self.scraper.results["Organic Chemistry lecture"].append(
+            vid("oc5", "Organic Chemistry Lecture 4: Spectroscopy", "NewChan", 40_000)
+        )
+        with mock.patch("youtube_university.telegram.send_message") as send:
+            preview = self.engine.check_for_updates(record.id, apply=False)
+        self.assertEqual([v.video_id for v in preview], ["oc5"])
+        send.assert_not_called()
+
+    def test_telegram_failure_does_not_break_playlist_updates(self):
+        from youtube_university.telegram import TelegramError
+
+        record = self.make()
+        self.enable_telegram()
+        self.scraper.results["Organic Chemistry lecture"].append(
+            vid("oc5", "Organic Chemistry Lecture 4: Spectroscopy", "NewChan", 40_000)
+        )
+        with mock.patch("youtube_university.telegram.send_message", side_effect=TelegramError("Telegram is down")):
+            added = self.engine.update_playlist(record.id)
+        self.assertEqual([v.video_id for v in added], ["oc5"])
+        self.assertEqual(self.storage.get_playlist(record.id).active_count(), 7)
+
+    def test_no_telegram_message_when_not_configured_or_disabled(self):
+        with mock.patch("youtube_university.telegram.send_message") as send:
+            self.make()  # default settings: no token
+            self.enable_telegram()
+            self.engine.settings["telegram_notifications"] = False
+            self.make(name="Quiet playlist")
+        send.assert_not_called()
+
     def test_check_video_available_handles_errors(self):
         class Resp:
             def __init__(self, code):

@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional, Sequence
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import __version__, app_updates, config
+from . import __version__, app_updates, config, telegram
 from .isbn import clean_isbn, load_isbn_file, normalize_isbn, parse_isbn_list, same_isbn
 from .models import Book, PlaylistRecord, Video, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
@@ -1889,10 +1889,33 @@ class App:
         win.configure(bg=PANEL)
         win.transient(self.root)
         win.grab_set()
-        win.resizable(False, False)
-        body = ttk.Frame(win, style="Panel.TFrame", padding=16)
-        body.grid(row=0, column=0, sticky="nsew")
+        win.resizable(False, True)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(0, weight=1)
+
+        # The form can be taller than small screens, so it scrolls inside a
+        # canvas while the Save/Cancel bar stays pinned at the bottom.
+        canvas = tk.Canvas(win, bg=PANEL, highlightthickness=0, borderwidth=0, width=580, height=200)
+        canvas.grid(row=0, column=0, sticky="nsew")
+        vscroll = ttk.Scrollbar(win, orient="vertical", command=canvas.yview)
+        vscroll.grid(row=0, column=1, sticky="ns")
+        canvas.configure(yscrollcommand=vscroll.set)
+        body = ttk.Frame(canvas, style="Panel.TFrame", padding=16)
         body.columnconfigure(1, weight=1)
+        body_window = canvas.create_window((0, 0), window=body, anchor="nw")
+
+        def _sync_scroll(_event: Any = None) -> None:
+            canvas.configure(scrollregion=canvas.bbox("all"))
+            canvas.itemconfigure(body_window, width=canvas.winfo_width())
+
+        body.bind("<Configure>", _sync_scroll)
+        canvas.bind("<Configure>", _sync_scroll)
+
+        def _on_wheel(event: Any) -> None:
+            if getattr(event, "delta", 0):
+                canvas.yview_scroll(-1 if event.delta > 0 else 1, "units")
+
+        win.bind("<MouseWheel>", _on_wheel)
 
         ttk.Label(body, text="Settings", style="Section.TLabel").grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
 
@@ -1906,6 +1929,8 @@ class App:
             ("google_books_api_key", "Google Books API key", "str", "Optional. Raises Google Books quota; Open Library works without it."),
             ("scrape_timeout_seconds", "Page timeout (s)", "int", "How long headless Chrome waits for a page."),
             ("github_repo", "Update repo (GitHub)", "str", "owner/name of the GitHub repository whose Releases are checked for app updates."),
+            ("telegram_bot_token", "Telegram bot token", "secret", "From @BotFather in Telegram. Stored only in this computer's settings file; leave empty to turn Telegram off."),
+            ("telegram_chat_id", "Telegram chat ID", "str", "Where update messages are sent: your numeric Telegram user ID (or a group/channel ID)."),
         ]
         row = 1
         vars_map: dict[str, tk.Variable] = {}
@@ -1914,7 +1939,7 @@ class App:
             ttk.Label(body, text=label, style="Panel.TLabel").grid(row=row, column=0, sticky="w", pady=(6, 0), padx=(0, 12))
             var = tk.StringVar(value=str(current.get(key, "")))
             vars_map[key] = var
-            entry = ttk.Entry(body, textvariable=var, width=28)
+            entry = ttk.Entry(body, textvariable=var, width=28, show="•" if kind == "secret" else "")
             entry.grid(row=row, column=1, sticky="ew", pady=(6, 0), ipady=2)
             ttk.Label(body, text=hint, style="PanelMuted.TLabel", wraplength=380).grid(row=row + 1, column=1, sticky="w")
             row += 2
@@ -1922,6 +1947,7 @@ class App:
         bool_spec = [
             ("auto_update_enabled", "Automatically update living playlists in the background"),
             ("auto_update_on_launch", "Run due updates when the app starts"),
+            ("telegram_notifications", "Send a Telegram message whenever videos are added to a playlist"),
             ("check_updates_on_launch", "Automatically check for app updates on launch"),
             ("headless", "Run Chrome headless (recommended)"),
         ]
@@ -1932,8 +1958,8 @@ class App:
             ttk.Checkbutton(body, text=label, variable=var).grid(row=row, column=0, columnspan=2, sticky="w", pady=(6, 0))
             row += 1
 
-        buttons = ttk.Frame(body, style="Panel.TFrame")
-        buttons.grid(row=row, column=0, columnspan=2, sticky="ew", pady=(16, 0))
+        buttons = ttk.Frame(win, style="Panel.TFrame", padding=(16, 10, 16, 12))
+        buttons.grid(row=1, column=0, columnspan=2, sticky="ew")
         buttons.columnconfigure(0, weight=1)
 
         def save() -> None:
@@ -1961,8 +1987,30 @@ class App:
             if self._updater is not None:
                 self._updater.wake()
 
+        def send_telegram_test() -> None:
+            token = str(vars_map["telegram_bot_token"].get()).strip()
+            chat_id = str(vars_map["telegram_chat_id"].get()).strip()
+            if not token or not chat_id:
+                messagebox.showinfo("Settings", "Enter a Telegram bot token and chat ID first.", parent=win)
+                return
+            ok, detail = telegram.send_test_message(token, chat_id)
+            if ok:
+                messagebox.showinfo("Settings", "Test message sent — check Telegram.", parent=win)
+            else:
+                messagebox.showerror("Settings", f"Telegram message could not be sent:\n{detail}", parent=win)
+
+        ttk.Button(buttons, text="Send Telegram test", command=send_telegram_test).grid(row=0, column=0, sticky="w")
         ttk.Button(buttons, text="Cancel", command=win.destroy).grid(row=0, column=1, padx=(0, 6))
         ttk.Button(buttons, text="Save", style="Accent.TButton", command=save).grid(row=0, column=2)
+
+        # Size the dialog to its content, capped to 85% of the screen height;
+        # anything taller scrolls.
+        win.update_idletasks()
+        width = body.winfo_reqwidth() + vscroll.winfo_reqwidth() + 2
+        wanted = body.winfo_reqheight() + buttons.winfo_reqheight()
+        height = min(wanted, int(win.winfo_screenheight() * 0.85))
+        win.geometry(f"{width}x{height}")
+        win.minsize(width, min(height, 360))
 
     # ==================================================================
     # Shutdown

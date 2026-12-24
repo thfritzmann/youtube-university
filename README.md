@@ -48,7 +48,7 @@ python app.py            # or double-click start_app.bat
 
 On first launch the app creates `data/` and `data/settings.json`. The headless Chrome session starts on demand.
 
-Run the test suite (131 offline tests, no network/Chrome needed):
+Run the test suite (153 offline tests, no network/Chrome needed):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -119,6 +119,9 @@ Stored in `data/settings.json` and editable in the Settings dialog:
 | `scrape_timeout_seconds` | 40 | Page load timeout for Chrome. |
 | `github_repo` | `thfritzmann/youtube-university` | GitHub repository (`owner/name`) whose Releases are checked for app updates. Point it at your own fork to self-host updates. |
 | `check_updates_on_launch` | true | Automatically check GitHub for a newer app version shortly after launch. |
+| `telegram_notifications` | true | Send a Telegram message whenever videos are added to a playlist (needs the two settings below). |
+| `telegram_bot_token` | "" | Telegram bot token from @BotFather. A secret — keep it in local settings only. |
+| `telegram_chat_id` | "" | Telegram chat ID that receives the update messages (your numeric user ID, or a group/channel ID). |
 
 ### App updates (GitHub Releases)
 
@@ -131,6 +134,32 @@ YouTube University updates itself from its GitHub Releases page. The header butt
 | **Later** | Skips this version until the next check. |
 
 From the CLI: `python -m youtube_university.cli update-check` (add `--repo owner/name` to check a different repository). The check is anonymous and read-only — no GitHub account or token is needed. To self-host updates, fork the repo, adjust `github_repo` in Settings (or the `GITHUB_REPO` default in `config.py`) and publish releases there with the same naming scheme.
+
+### Telegram notifications
+
+The app can message you on Telegram whenever videos are added to a playlist — when a playlist is created and every time a living playlist is refreshed with new videos. Each message lists the videos that were just added (title, channel, topic, link) and links to the playlist:
+
+```text
+▶ YouTube University — 2 new videos added to “Organic Chemistry — Video Companion”
+
+1. Organic Chemistry - Basic Introduction — The Organic Chemistry Tutor  [Organic Chemistry]
+    https://youtu.be/aaaaaaaaaaa
+2. Retrosynthesis Explained — Chem Academy  [Organic Synthesis]
+    https://youtu.be/bbbbbbbbbbb
+
+Open the playlist: https://www.youtube.com/playlist?list=...
+```
+
+**Setup**
+
+1. In Telegram, open [@BotFather](https://t.me/BotFather), send `/newbot` (or `/token` for an existing bot) and copy the **bot token** it gives you.
+2. Open the new bot in Telegram and press **Start** — a bot cannot message a person who has not started a chat with it.
+3. Find your numeric **chat ID** (e.g. from [@userinfobot](https://t.me/userinfobot)); a group or channel ID works too if the bot is a member.
+4. In the app open **⚙ Settings**, paste the token into *Telegram bot token* and the ID into *Telegram chat ID*, and press **Send Telegram test** — a test message should arrive on Telegram. Then **Save**.
+
+The bot token is a secret: it is stored only in your local settings file (`%LOCALAPPDATA%\YouTubeUniversity\data\settings.json`, or `data/settings.json` when running from source), never in the repository, and it is masked in logs and in the CLI's `settings` output. Notifications are best effort — if Telegram is unreachable the app logs a warning and the playlist update still succeeds. Turn them off with the *Send a Telegram message whenever videos are added to a playlist* checkbox (`telegram_notifications`).
+
+From the CLI: `python -m youtube_university.cli telegram-test` sends a test message with the configured bot, and `settings --set telegram_bot_token=... --set telegram_chat_id=...` changes the settings.
 
 ---
 
@@ -172,6 +201,7 @@ export PLAYLIST                        Publish a local playlist to YouTube
 delete PLAYLIST [--youtube]            Delete a playlist (optionally from YouTube too)
 signin | whoami | signout              Manage Google sign-in
 settings [--set key=value ...]         Show / change settings
+telegram-test [--message TEXT]         Send a test message with the configured Telegram bot
 update-check [--repo OWNER/NAME]       Check GitHub Releases for a newer version of the app
 selftest [--query TEXT] [--offline]    Live smoke test: books → topics → Chrome scrape → scoring
 gui                                    Launch the desktop app
@@ -297,6 +327,7 @@ youtube university/
 │  ├─ playlist_engine.py      create / check / update / update-all / export / prune / delete
 │  ├─ updater.py              background AutoUpdater thread + scheduling helpers
 │  ├─ app_updates.py          GitHub Releases update check + installer download
+│  ├─ telegram.py             Telegram bot notifications when videos are added to playlists
 │  ├─ gui.py                  Tkinter desktop interface
 │  └─ cli.py                  command-line interface
 ├─ docs/
@@ -312,7 +343,7 @@ youtube university/
 │  └─ version_info.txt        exe version resource (regenerated by the build)
 ├─ .github/workflows/
 │  └─ release.yml             CI: test → build installer → attach to GitHub Release on v* tags
-└─ tests/                     131 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files)
+└─ tests/                     153 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, Telegram notifications)
 ```
 
 ---

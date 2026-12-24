@@ -15,5 +15,5 @@ The package is organised in layers:
 * :mod:`youtube_university.gui` / :mod:`youtube_university.cli` - user interfaces
 """
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 __app_name__ = "YouTube University"

@@ -21,7 +21,7 @@ import sys
 from pathlib import Path
 from typing import Any, Optional, Sequence
 
-from . import __version__, config
+from . import __version__, config, telegram
 from .isbn import load_isbn_file, normalize_isbn
 from .models import Book, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
@@ -414,7 +414,30 @@ def _cmd_settings(args: argparse.Namespace) -> int:
     if changed:
         engine.storage.update_settings(changed)
     settings = engine.storage.load_settings()
+    # Never print secrets: show the Telegram bot token masked.
+    if settings.get("telegram_bot_token"):
+        settings["telegram_bot_token"] = telegram.mask_token(settings["telegram_bot_token"])
     print(json.dumps(settings, indent=2, ensure_ascii=False))
+    return 0
+
+
+def _cmd_telegram_test(args: argparse.Namespace) -> int:
+    """Send a test message with the configured Telegram bot."""
+    engine = _make_engine(args)
+    settings = engine.storage.load_settings()
+    token = str(settings.get("telegram_bot_token") or "").strip()
+    chat_id = str(settings.get("telegram_chat_id") or "").strip()
+    if not token or not chat_id:
+        print(
+            "Telegram is not configured. Set the bot token and chat ID first, e.g.:\n"
+            "  settings --set telegram_bot_token=123456:ABC... --set telegram_chat_id=123456789"
+        )
+        return 1
+    ok, detail = telegram.send_test_message(token, chat_id, args.message or None)
+    if not ok:
+        print(f"Telegram test failed: {detail}")
+        return 1
+    print(f"Test message sent to Telegram chat {chat_id}.")
     return 0
 
 
@@ -591,6 +614,10 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("settings", help="Show settings; add --set key=value to change them")
     p.add_argument("--set", action="append", metavar="KEY=VALUE")
     p.set_defaults(func=_cmd_settings)
+
+    p = sub.add_parser("telegram-test", help="Send a test message with the configured Telegram bot")
+    p.add_argument("--message", default=None, help="Custom message text")
+    p.set_defaults(func=_cmd_telegram_test)
 
     p = sub.add_parser("update-check", help="Check GitHub Releases for a newer version of the app")
     p.add_argument("--repo", default=None, help="Override the GitHub repository (owner/name)")

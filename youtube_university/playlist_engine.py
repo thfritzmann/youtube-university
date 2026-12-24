@@ -21,6 +21,7 @@ from typing import Any, Callable, Optional, Sequence
 
 import requests
 
+from . import telegram
 from .book_search import BookFinder
 from .curation import select_videos, selection_report
 from .models import Book, PlaylistRecord, Topic, Video, iso, utc_now
@@ -420,7 +421,17 @@ class PlaylistEngine:
         self.storage.save_playlist(record)
         where = "on YouTube" if yt_id else "locally"
         self._emit(progress, "done", f"Playlist “{record.name}” created {where} with {len(selected)} videos.", 1.0)
+        self._notify_added(record, selected, created=True)
         return record
+
+    def _notify_added(self, record: PlaylistRecord, videos: Sequence[Video], *, created: bool = False) -> None:
+        """Best-effort Telegram notification about videos that were just added."""
+        if not videos:
+            return
+        try:
+            telegram.notify_playlist_update(self.settings, record, videos, created=created)
+        except Exception:  # noqa: BLE001 - notifications must never break playlist writes
+            log.warning("Telegram notification failed", exc_info=True)
 
     def _build_record(
         self,
@@ -549,6 +560,8 @@ class PlaylistEngine:
             record.last_update_added = added_count
             record.set_next_update(now)
             self.storage.save_playlist(record)
+            if added_count:
+                self._notify_added(record, selected, created=False)
 
         where = "to YouTube" if record.youtube_playlist_id else "to the local playlist"
         if apply:
