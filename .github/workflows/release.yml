@@ -55,7 +55,7 @@ jobs:
           body: |
             ## YouTube University ${{ github.ref_name }} — Windows installer
 
-            Download **YouTubeUniversity-Setup-${{ github.ref_name }}.exe** below and run it.
+            Download the **YouTubeUniversity-Setup-*.exe** file from the Assets list below and run it.
             It installs per-user (no administrator rights needed) to
             `%LOCALAPPDATA%\Programs\YouTubeUniversity` and can be uninstalled from
             *Settings → Apps*.
