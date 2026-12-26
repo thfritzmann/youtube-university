@@ -8,6 +8,10 @@ Pick a textbook — by searching for a topic or typing an ISBN — or just type 
 | --- | --- |
 | ![Find Textbooks tab](docs/screenshots/find-textbooks.png) | ![My Playlists tab](docs/screenshots/my-playlists.png) |
 
+**Library** — every textbook you import, alphabetized with cover images:
+
+![Library tab](docs/screenshots/library.png)
+
 ---
 
 ## Install on Windows (installer)
@@ -22,7 +26,7 @@ The installer bundles Python, tkinter, Chrome automation and all dependencies, s
 
 ## What it does
 
-1. **Find textbooks (optional)** — search by keyword ("organic chemistry", "operating system concepts") or add a book directly by ISBN-10 / ISBN-13. Metadata comes from the Open Library API, the Google Books API (optional key) and, as a fallback/enrichment path, headless-Chrome page parsing of Open Library and Google Books. No textbook handy? Skip this step and supply your own topics instead — a playlist can be built from topics alone.
+1. **Find textbooks (optional)** — search by keyword ("organic chemistry", "operating system concepts") or add a book directly by ISBN-10 / ISBN-13. Metadata comes from the Open Library API, the Google Books API (optional key) and, as a fallback/enrichment path, headless-Chrome page parsing of Open Library and Google Books. No textbook handy? Skip this step and supply your own topics instead — a playlist can be built from topics alone. Every textbook you add or import is saved to your **Library**, an alphabetized cover gallery for quick access when creating playlists later.
 2. **Build a coverage plan** — for a textbook, its subjects, main title and a curated textbook-concept lexicon are turned into an ordered list of topics with ready-made YouTube search queries (e.g. *Operating Systems* → `Operating Systems lecture`, `Operating Systems explained`). Library noise (Dewey numbers, call numbers, foreign-language headings, "Textbooks") is filtered out. Prefer your own syllabus — or have no textbook at all? Type a **list of topics** (in the *Topics (optional)* box or with `--topics`) and they are used instead of the derived ones.
 3. **Search YouTube in headless Chrome** — for every topic query a headless Chrome session loads YouTube's public search page ("Video" filter), reads the embedded `ytInitialData` JSON and extracts title, channel, duration, views, age and snippet for up to 20 videos.
 4. **Curate** — each candidate is scored for topic relevance, educational wording and popularity/freshness; clickbait wording, Shorts, livestreams and too-short videos are rejected. Videos are then chosen **round-robin across topics** (every topic gets its best video first) with a per-channel cap so one channel cannot dominate.
@@ -48,7 +52,7 @@ python app.py            # or double-click start_app.bat
 
 On first launch the app creates `data/` and `data/settings.json`. The headless Chrome session starts on demand.
 
-Run the test suite (181 offline tests, no network/Chrome needed):
+Run the test suite (199 offline tests, no network/Chrome needed):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -63,10 +67,23 @@ python -m unittest discover -s tests -t .
 1. **Search** — type a subject and press *Search* (or Enter). Results show title, author, year and ISBN; select one to read its subjects and description below the list.
 2. **Add textbooks** — double-click a result or press **＋ Add selected textbook**. **＋ Add all** adds every textbook in the current results in one click (books already selected are skipped). Use **Add by ISBN…** to add a specific edition by ISBN-10/13.
    **＋ Import ISBNs…** takes a whole list at once: paste ISBN-10s/ISBN-13s (one per line, or separated by commas, tabs or spaces — rows copied from a spreadsheet or CSV work too) or use **Load from file…** to pick a `.txt` / `.csv`. A live counter shows how many valid ISBNs were detected; **Import** looks each one up in the background (the status bar shows progress and **Cancel** stops early, keeping the books found so far) and adds every textbook found to *Selected textbooks*. Invalid numbers and ISBNs with no metadata are listed in the summary at the end, and ISBNs that are already selected are skipped without another lookup.
+   Every textbook you add or import is also saved to the **Library** tab (cover gallery, alphabetized) for quick reuse.
 3. **Name the playlist** — a name is suggested from your first textbook (or, when no textbook is selected, from your first topic); edit it freely.
 4. **Options** — videos per topic, maximum videos, minimum length (minutes) and privacy (`private` / `unlisted` / `public`).
 5. **Topics (optional)** — leave the *Topics (optional)* box empty to derive the topics from the textbooks, or type your own list: one topic per line (commas and semicolons also work, and list markers such as `1.`, `-` or `•` are ignored). A live counter next to the label shows how many topics were recognised (up to 30 are used). Your topics **replace** the textbook-derived ones: every topic gets the usual searches (`Topic lecture`, `Topic explained`, …), the playlist description lists them, and the living-playlist updater keeps searching them in future updates. The topics in *My Playlists* are tagged *(your topic)*. **A textbook is not required:** leave *Selected textbooks* empty, enter your topics and press *Create playlist* — the playlist is built from those topics alone (its description notes it was made from a custom list of topics).
 6. **Create playlist** — keep *Publish to my YouTube account* checked to create it on YouTube (ask you to create it locally if you are not signed in), then press **▶ Create playlist**. The status bar shows progress and the Activity log records every search and selection. After a playlist is created the form is cleared, including the topics box.
+
+### Library tab
+
+Every textbook you have ever added or imported — search results, **Add by ISBN…**, **Import ISBNs…** and the textbooks used for a playlist — is kept in `library.json` and shown here as an **alphabetized gallery of covers** (titles sort ignoring a leading "The"/"A"/"An", ties broken by author). Covers are downloaded once in the background from the URLs stored with each book (Open Library / Google Books, with an Open Library ISBN fallback), shrunk to thumbnails and cached as PNGs in the `covers/` folder of your data directory, so the gallery loads instantly and works offline afterwards. A book with no cover shows a "No cover" placeholder (and is not re-queried for a week).
+
+- **Filter** — type in the box to narrow the gallery by title, author, publisher, year or ISBN (every word must match).
+- **Select** — click a cover to toggle it (selected cards get a red outline); **Select all** selects every book currently shown, **Clear selection** deselects.
+- **＋ Add selected to playlist** — adds the selected textbooks to *Selected textbooks* on the Find Textbooks tab and switches there, ready to name and create the playlist. **Double-clicking** a cover adds that single textbook straight away.
+- **Remove from library** — deletes the selected textbooks from the library (with confirmation; existing playlists are not changed).
+- **Refresh** re-reads the library from disk; the gallery also refreshes whenever the tab is opened and whenever an import finishes.
+
+The gallery reflows to as many columns as fit the window width, and scrolls with the mouse wheel.
 
 ### My Playlists tab
 
@@ -306,7 +323,8 @@ The table below refers to the data folder as `data/` — that is the project fol
 | --- | --- |
 | `settings.json` | Preferences (table above). |
 | `playlists.json` | Playlist records: books, topics + queries (topics you supplied yourself are stored with `source: "user"`), videos (score, reason, topic, position, added time, YouTube item id, status), build options (including any `custom_topics`), timestamps, auto-update settings. |
-| `library.json` | Books added through playlists. |
+| `library.json` | The textbook library shown in the **Library** tab: every book you added or imported (title, authors, subjects, ISBN, cover URL, …), alphabetized in the gallery. |
+| `covers/` | Cached PNG cover thumbnails for the Library gallery (plus small `.missing` markers for books without a cover). Safe to delete — they are re-downloaded when needed. |
 | `token.json` | Google OAuth refresh token (created by sign-in; delete or *Sign out* to revoke locally). |
 | `*.corrupt` | Any unreadable JSON file is moved aside instead of crashing the app. |
 
@@ -331,6 +349,7 @@ youtube university/
 │  ├─ browser.py              headless Chrome wrapper (Selenium, shared session)
 │  ├─ book_search.py          Open Library / Google Books / Chrome page parsers + ranking
 │  ├─ topics.py               topic extraction, user topic lists, subject cleaning, concept lexicon, queries
+│  ├─ library.py              textbook library: alphabetical ordering, filter, cover-image cache
 │  ├─ youtube_scraper.py      YouTube search via headless Chrome + ytInitialData parsing
 │  ├─ curation.py             video scoring and round-robin selection
 │  ├─ youtube_api.py          Google sign-in (OAuth) + YouTube Data API operations
@@ -353,7 +372,7 @@ youtube university/
 │  └─ version_info.txt        exe version resource (regenerated by the build)
 ├─ .github/workflows/
 │  └─ release.yml             CI: test → build installer → attach to GitHub Release on v* tags
-└─ tests/                     181 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, custom topics, Telegram notifications)
+└─ tests/                     199 unittest tests (ISBN, topics, parsing, curation, storage, engine, library covers, updater, app updates, branding, YouTube API inserts, CLI book files, custom topics, Telegram notifications)
 ```
 
 ---
@@ -382,7 +401,7 @@ The script reads `__version__` from `youtube_university/__init__.py`, refreshes 
 | Path | What it is |
 | --- | --- |
 | `dist/YouTubeUniversity/YouTubeUniversity.exe` | The self-contained one-folder application (bundled Python, tkinter, Selenium, Google API libraries, docs). |
-| `dist/installer/YouTubeUniversity-Setup-<version>.exe` | The setup program users download (~37 MB). |
+| `dist/installer/YouTubeUniversity-Setup-<version>.exe` | The setup program users download (~42 MB). |
 
 Useful flags: `--skip-app` (rebuild only the installer from an existing `dist/YouTubeUniversity`), `--skip-installer` (app only), `--version X.Y.Z` (override the version stamp).
 

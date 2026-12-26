@@ -6,3 +6,5 @@ google-auth-oauthlib>=1.2
 google-api-python-client>=2.120
 # Optional fallback driver resolver for older Selenium setups
 webdriver-manager>=4.0
+# Library tab: decodes book-cover images (JPEG) and writes PNG thumbnails
+Pillow>=10.0

@@ -262,6 +262,15 @@ class EngineTests(unittest.TestCase):
         with self.assertRaises(EngineError):
             self.engine.create_playlist("Name", [], options=options, publish=False)
 
+    def test_creating_a_playlist_saves_its_textbooks_to_the_library(self):
+        record = self.make()  # local playlist
+        self.assertEqual([b.title for b in self.storage.list_books()], ["Organic Chemistry"])
+        self.assertEqual(self.storage.list_books()[0].isbn13, BOOK.isbn13)
+        # Creating another playlist does not duplicate the library entry.
+        self.make(name="Another playlist")
+        self.assertEqual(len(self.storage.list_books()), 1)
+        self.assertEqual(record.books[0]["title"], "Organic Chemistry")
+
     def test_create_when_search_returns_nothing(self):
         self.scraper.results = {}
         with self.assertRaises(EngineError):

@@ -21,7 +21,7 @@ from typing import Any, Callable, Optional, Sequence
 import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
-from . import __version__, app_updates, config, telegram
+from . import __version__, app_updates, config, library, telegram
 from .isbn import clean_isbn, load_isbn_file, normalize_isbn, parse_isbn_list, same_isbn
 from .models import Book, PlaylistRecord, Video, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
@@ -45,6 +45,7 @@ ACCENT_ACTIVE = "#c93a3f"
 GREEN = "#3fb950"
 AMBER = "#d29922"
 BORDER = "#2a2f3a"
+CARD_SELECTED_BG = "#2b1d22"  # Library card background when selected (accent tint)
 
 FONT = ("Segoe UI", 10)
 FONT_SMALL = ("Segoe UI", 9)
@@ -103,6 +104,20 @@ class App:
         self._updater: Optional[AutoUpdater] = None
         self._logo_images: list[tk.PhotoImage] = []  # keep references alive
 
+        # ---- Library tab (cover gallery) state ---------------------------------
+        self.library_books: list[Book] = []
+        self.library_filtered: list[Book] = []
+        self.library_selected: set[str] = set()
+        self._library_cards: dict[str, dict[str, Any]] = {}
+        self._library_images: dict[str, tk.PhotoImage] = {}
+        self._library_no_cover: set[str] = set()
+        self._library_cover_requests: set[str] = set()
+        self._library_columns: int = 0
+        self._library_signature: Optional[tuple[Any, ...]] = None
+        self._library_built: bool = False
+        self._cover_queue: queue.Queue = queue.Queue()
+        self._cover_threads: list[threading.Thread] = []
+
         # ---- tk vars ---------------------------------------------------------
         self.search_var = tk.StringVar()
         self.name_var = tk.StringVar()
@@ -112,6 +127,8 @@ class App:
         self.privacy_var = tk.StringVar(value=str(self.settings.get("privacy", "unlisted")))
         self.publish_var = tk.BooleanVar(value=True)
         self.topics_count_var = tk.StringVar(value="")
+        self.library_filter_var = tk.StringVar()
+        self.library_info_var = tk.StringVar(value="")
         self.account_var = tk.StringVar(value="Not signed in")
         self.status_var = tk.StringVar(value="Ready.")
         self.playlists_info_var = tk.StringVar(value="")
@@ -121,6 +138,13 @@ class App:
         root.configure(bg=BG)
         root.geometry("1280x860")
         root.minsize(1060, 700)
+        # Cover size for the Library gallery follows the display scaling.
+        try:
+            scale = max(1.0, float(root.winfo_fpixels("1i")) / 96.0)
+        except Exception:  # pragma: no cover - depends on the display
+            scale = 1.0
+        self._cover_w = int(round(120 * scale))
+        self._cover_h = int(round(180 * scale))
 
         self._build_style()
         self._apply_branding()
@@ -130,6 +154,7 @@ class App:
         # ---- initial data & background services -------------------------------
         self._refresh_playlists()
         self._set_progress_bar(0.0)
+        self.root.after(150, self._initial_library_load)
         self._check_auth_async()
 
         self._updater = AutoUpdater(
@@ -302,13 +327,26 @@ class App:
         self.notebook = notebook
 
         self.find_tab = ttk.Frame(notebook, style="Panel.TFrame", padding=(12, 12))
+        self.library_tab = ttk.Frame(notebook, style="Panel.TFrame", padding=(12, 12))
         self.playlists_tab = ttk.Frame(notebook, style="Panel.TFrame", padding=(12, 12))
         notebook.add(self.find_tab, text="  Find Textbooks  ")
+        notebook.add(self.library_tab, text="  Library  ")
         notebook.add(self.playlists_tab, text="  My Playlists  ")
+        notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
 
         self._build_find_tab(self.find_tab)
+        self._build_library_tab(self.library_tab)
         self._build_playlists_tab(self.playlists_tab)
         self._build_status_bar()
+
+    def _on_tab_changed(self, _event: Any = None) -> None:
+        """Refresh the Library gallery when its tab is opened."""
+        try:
+            current = self.notebook.select()
+        except (tk.TclError, AttributeError):
+            return
+        if current == str(self.library_tab) and hasattr(self, "library_canvas"):
+            self._refresh_library()
 
     def _apply_branding(self) -> None:
         """Give the main window the app icon: multi-size .ico on Windows, PNG elsewhere."""
@@ -694,6 +732,60 @@ class App:
                                              "Playlists with auto-update on are refreshed in the background "
                                              "(daily by default) and gain new videos as they are published.")
 
+    def _build_library_tab(self, tab: ttk.Frame) -> None:
+        """Library tab: an alphabetized cover gallery of every textbook you imported."""
+        tab.columnconfigure(0, weight=1)
+        tab.rowconfigure(2, weight=1)
+
+        bar = ttk.Frame(tab, style="Panel.TFrame")
+        bar.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        bar.columnconfigure(2, weight=1)
+        ttk.Label(bar, text="Textbook library", style="Section.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(bar, textvariable=self.library_info_var, style="PanelMuted.TLabel").grid(
+            row=0, column=1, sticky="w", padx=(12, 12)
+        )
+        self.library_filter_entry = ttk.Entry(bar, textvariable=self.library_filter_var)
+        self.library_filter_entry.grid(row=0, column=2, sticky="ew", ipady=3)
+        self.library_refresh_button = ttk.Button(bar, text="Refresh", command=self._refresh_library)
+        self.library_refresh_button.grid(row=0, column=3, padx=(8, 0))
+
+        actions = ttk.Frame(tab, style="Panel.TFrame")
+        actions.grid(row=1, column=0, sticky="ew", pady=(0, 8))
+        actions.columnconfigure(4, weight=1)
+        self.library_add_button = ttk.Button(
+            actions, text="＋ Add selected to playlist", style="Accent.TButton",
+            command=self._on_library_add_selected, state="disabled",
+        )
+        self.library_add_button.grid(row=0, column=0)
+        self.library_remove_button = ttk.Button(
+            actions, text="Remove from library", command=self._on_library_remove_selected, state="disabled"
+        )
+        self.library_remove_button.grid(row=0, column=1, padx=(6, 0))
+        ttk.Button(actions, text="Select all", command=self._on_library_select_all).grid(row=0, column=2, padx=(18, 0))
+        ttk.Button(actions, text="Clear selection", command=self._on_library_clear_selection).grid(
+            row=0, column=3, padx=(6, 0)
+        )
+        ttk.Label(
+            actions, text="Click a cover to select it · double-click to add it to your playlist",
+            style="PanelMuted.TLabel",
+        ).grid(row=0, column=4, sticky="e")
+
+        gallery = ttk.Frame(tab, style="Card.TFrame")
+        gallery.grid(row=2, column=0, sticky="nsew")
+        gallery.columnconfigure(0, weight=1)
+        gallery.rowconfigure(0, weight=1)
+        self.library_canvas = tk.Canvas(gallery, bg=PANEL, highlightthickness=0, borderwidth=0)
+        self.library_canvas.grid(row=0, column=0, sticky="nsew")
+        self.library_scrollbar = ttk.Scrollbar(gallery, orient="vertical", command=self.library_canvas.yview)
+        self.library_scrollbar.grid(row=0, column=1, sticky="ns")
+        self.library_canvas.configure(yscrollcommand=self.library_scrollbar.set)
+        self.library_grid = tk.Frame(self.library_canvas, bg=PANEL)
+        self._library_grid_window = self.library_canvas.create_window(0, 0, window=self.library_grid, anchor="nw")
+        self.library_canvas.bind("<Configure>", self._on_library_canvas_configure)
+        self.library_grid.bind("<Configure>", self._on_library_grid_configure)
+        self.library_canvas.bind("<MouseWheel>", self._on_library_wheel)
+        self.library_filter_var.trace_add("write", lambda *_args: self._on_library_filter_changed())
+
     # ------------------------------------------------------------------
     def _build_status_bar(self) -> None:
         bar = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 8))
@@ -742,6 +834,9 @@ class App:
                     # Bulk ISBN lookup: update the status bar silently (no log spam).
                     self._set_progress_bar(event[2])
                     self.status_var.set(event[1])
+                elif kind == "cover":
+                    # Library cover thumbnail finished downloading in a worker thread.
+                    self._handle_cover_loaded(event[1], event[2])
         except queue.Empty:
             pass
         try:
@@ -1093,6 +1188,35 @@ class App:
             for existing in self.selected_books
         )
 
+    def _add_books_to_selection(self, books: Sequence[Book]) -> tuple[int, int]:
+        """Add ``books`` to the playlist selection and save them to the library.
+
+        Returns ``(added, already_selected)``. The first selected book suggests
+        a playlist name unless the user typed one already.
+        """
+        added = 0
+        already = 0
+        for book in books:
+            if self._is_book_selected(book):
+                already += 1
+                continue
+            self.selected_books.append(book)
+            added += 1
+            try:
+                # Everything added to a playlist is kept in the Library gallery.
+                self.storage.add_book(book)
+            except Exception:  # noqa: BLE001 - the library is best effort
+                self._add_log(f"Could not save “{book.title}” to the library.", "warn")
+        if added:
+            self._render_selected_books()
+            self.status_var.set(
+                f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”."
+            )
+            if self._name_autofilled or not self.name_var.get().strip():
+                self.name_var.set(f"{self.selected_books[0].title} — Video Companion")
+                self._name_autofilled = True
+        return added, already
+
     def _on_add_all_results(self) -> None:
         """Add every textbook in the current search results to the playlist."""
         if not self.search_results:
@@ -1100,40 +1224,21 @@ class App:
                 config.APP_NAME, "Search for textbooks first — there are no results to add.", parent=self.root
             )
             return
-        before = len(self.selected_books)
-        skipped = 0
-        for book in self.search_results:
-            if self._is_book_selected(book):
-                skipped += 1
-                continue
-            self.selected_books.append(book)
-        added = len(self.selected_books) - before
+        added, skipped = self._add_books_to_selection(self.search_results)
         if added == 0:
             self._add_log("All textbooks in the results are already selected.", "warn")
             self.status_var.set("All textbooks in the results are already selected.")
             return
-        self._render_selected_books()
         suffix = f" ({skipped} already selected)" if skipped else ""
         self._add_log(f"Added {added} textbook{'s' if added != 1 else ''} from the search results{suffix}.", "success")
-        self.status_var.set(f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”.")
-        # Suggest a name from the first selected book until the user edits it.
-        if self._name_autofilled or not self.name_var.get().strip():
-            self.name_var.set(f"{self.selected_books[0].title} — Video Companion")
-            self._name_autofilled = True
 
     def _add_book_to_selection(self, book: Book) -> None:
         if self._is_book_selected(book):
             self._add_log(f"“{book.title}” is already in the playlist.", "warn")
             self.status_var.set("That textbook is already selected.")
             return
-        self.selected_books.append(book)
-        self._render_selected_books()
+        self._add_books_to_selection([book])
         self._add_log(f"Added textbook: {book.title_with_subtitle()} ({book.display_authors})", "success")
-        self.status_var.set(f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”.")
-        # Suggest a name from the first selected book until the user edits it.
-        if self._name_autofilled or not self.name_var.get().strip():
-            self.name_var.set(f"{self.selected_books[0].title} — Video Companion")
-            self._name_autofilled = True
 
     def _render_selected_books(self) -> None:
         self.selected_tree.delete(*self.selected_tree.get_children())
@@ -1363,6 +1468,13 @@ class App:
         missing: list[str] = result.get("missing") or []
         already: list[str] = result.get("already") or []
         invalid: list[str] = result.get("invalid") or []
+        # Every textbook found by an ISBN import is saved to the library, even
+        # when it is already in the current selection.
+        for book in found:
+            try:
+                self.storage.add_book(book)
+            except Exception:  # noqa: BLE001 - the library is best effort
+                pass
         added = 0
         duplicates = 0
         for book in found:
@@ -1383,6 +1495,7 @@ class App:
             self.search_results.insert(0, book)
         if fresh:
             self._rerender_results()
+        self._refresh_library()
         self._set_progress_bar(0.0)
         self.status_var.set(f"{len(self.selected_books)} textbook(s) selected. Name the playlist and press “Create playlist”.")
 
@@ -1415,6 +1528,362 @@ class App:
         if self.search_results:
             self.results_tree.selection_set("r0")
             self._on_result_selected()
+
+    # ==================================================================
+    # Library tab (cover gallery)
+    # ==================================================================
+    def _on_library_grid_configure(self, _event: Any = None) -> None:
+        try:
+            self.library_canvas.configure(scrollregion=self.library_canvas.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def _on_library_wheel(self, event: Any) -> str:
+        delta = getattr(event, "delta", 0)
+        if delta:
+            try:
+                self.library_canvas.yview_scroll(-1 if delta > 0 else 1, "units")
+            except tk.TclError:
+                pass
+        return "break"
+
+    def _library_column_count(self, width: int) -> int:
+        return max(1, int(width) // (self._cover_w + 44))
+
+    def _on_library_canvas_configure(self, event: Any) -> None:
+        try:
+            self.library_canvas.itemconfigure(self._library_grid_window, width=max(1, int(event.width)))
+        except tk.TclError:
+            return
+        if self._library_built and self._library_column_count(int(event.width)) != self._library_columns:
+            self._render_library_cards()
+
+    def _on_library_filter_changed(self) -> None:
+        if self._library_built:
+            self._render_library_cards()
+
+    def _refresh_library_info(self) -> None:
+        total = len(self.library_books)
+        bits: list[str] = []
+        if not total:
+            bits.append("No textbooks saved yet")
+        else:
+            bits.append(f"{total} textbook{'s' if total != 1 else ''} · A–Z")
+            if self._library_built and len(self.library_filtered) != total:
+                bits.append(f"{len(self.library_filtered)} shown")
+            if self.library_selected:
+                bits.append(f"{len(self.library_selected)} selected")
+        try:
+            self.library_info_var.set("  ·  ".join(bits))
+        except tk.TclError:
+            pass
+
+    def _update_library_controls(self) -> None:
+        count = len(self.library_selected)
+        try:
+            self.library_add_button.configure(
+                state="normal" if count else "disabled",
+                text=f"＋ Add {count} selected to playlist" if count else "＋ Add selected to playlist",
+            )
+            self.library_remove_button.configure(state="normal" if count else "disabled")
+        except (tk.TclError, AttributeError):
+            pass
+        self._refresh_library_info()
+
+    def _initial_library_load(self) -> None:
+        """First library load: import textbooks of pre-Library playlists once."""
+        try:
+            added = library.backfill_from_playlists(self.storage)
+            if added:
+                self._add_log(f"Imported {added} textbook{'s' if added != 1 else ''} from your playlists into the library.", "info")
+        except Exception:  # noqa: BLE001 - never block startup
+            pass
+        self._refresh_library()
+
+    def _refresh_library(self) -> None:
+        """Re-read the saved textbook library and update the gallery."""
+        if not hasattr(self, "library_canvas"):
+            return
+        books = library.sort_books(self.storage.list_books())
+        signature = tuple((b.key, b.title, b.cover_url) for b in books)
+        changed = signature != self._library_signature
+        self.library_books = books
+        self._library_signature = signature
+        valid_keys = {b.key for b in books}
+        self.library_selected &= valid_keys
+        for key in list(self._library_images):
+            if key not in valid_keys:
+                self._library_images.pop(key, None)
+        self._library_no_cover &= valid_keys
+        if changed or not self._library_built:
+            self._render_library_cards()
+        else:
+            self._update_library_controls()
+        self._queue_library_covers()
+
+    def _render_library_cards(self) -> None:
+        if not hasattr(self, "library_grid"):
+            return
+        self._library_built = True
+        query = self.library_filter_var.get()
+        self.library_filtered = [b for b in self.library_books if library.matches_filter(b, query)]
+        visible_keys = {b.key for b in self.library_filtered}
+        self.library_selected &= visible_keys
+
+        for child in self.library_grid.winfo_children():
+            child.destroy()
+        self._library_cards.clear()
+
+        width = self.library_canvas.winfo_width()
+        if width <= 1:
+            width = 900
+        cols = self._library_column_count(width)
+        self._library_columns = cols
+        for col in range(cols):
+            self.library_grid.columnconfigure(col, weight=1, uniform="libcol")
+
+        if not self.library_books:
+            tk.Label(
+                self.library_grid, bg=PANEL, fg=MUTED, font=FONT, justify="center",
+                text="Your library is empty.\n\nEverything you add in “Find Textbooks” — search results, ISBN lookups\n"
+                     "or an imported ISBN list — is saved here with its cover, alphabetized for quick access later.",
+            ).grid(row=0, column=0, columnspan=cols, padx=30, pady=70)
+            self._update_library_controls()
+            return
+        if not self.library_filtered:
+            tk.Label(
+                self.library_grid, bg=PANEL, fg=MUTED, font=FONT,
+                text=f"No textbooks in your library match “{query.strip()}”.",
+            ).grid(row=0, column=0, columnspan=cols, padx=30, pady=70)
+            self._update_library_controls()
+            return
+
+        for idx, book in enumerate(self.library_filtered):
+            card = self._build_library_card(book)
+            card["frame"].grid(row=idx // cols, column=idx % cols, padx=6, pady=6, sticky="n")
+        self._update_library_controls()
+
+    def _build_library_card(self, book: Book) -> dict[str, Any]:
+        key = book.key
+        selected = key in self.library_selected
+        bg = CARD_SELECTED_BG if selected else PANEL
+        border = ACCENT if selected else BORDER
+        card = tk.Frame(
+            self.library_grid, bg=bg, highlightthickness=2, highlightbackground=border,
+            highlightcolor=border, bd=0, cursor="hand2",
+        )
+
+        holder = tk.Frame(card, width=self._cover_w, height=self._cover_h, bg=FIELD, cursor="hand2")
+        holder.grid(row=0, column=0, padx=8, pady=(8, 4))
+        holder.grid_propagate(False)
+        holder.pack_propagate(False)
+        image_label = tk.Label(holder, bg=FIELD, fg=MUTED, text="No cover", font=FONT_SMALL, cursor="hand2")
+        image_label.place(relx=0.5, rely=0.5, anchor="center")
+
+        title = " ".join((book.title or "Untitled").split())
+        if len(title) > 70:
+            title = title[:69].rstrip() + "…"
+        title_label = tk.Label(
+            card, text=title, bg=bg, fg=TEXT, font=FONT_SMALL, justify="left", anchor="w",
+            wraplength=self._cover_w + 10, cursor="hand2",
+        )
+        title_label.grid(row=1, column=0, padx=8, sticky="ew")
+        author = book.display_authors
+        if len(author) > 34:
+            author = author[:33].rstrip() + "…"
+        author_label = tk.Label(
+            card, text=author, bg=bg, fg=MUTED, font=FONT_SMALL, anchor="w",
+            wraplength=self._cover_w + 10, justify="left", cursor="hand2",
+        )
+        author_label.grid(row=2, column=0, padx=8, pady=(0, 8), sticky="ew")
+
+        info: dict[str, Any] = {
+            "frame": card, "holder": holder, "image": image_label,
+            "title": title_label, "author": author_label,
+        }
+        self._library_cards[key] = info
+        for widget in (card, holder, image_label, title_label, author_label):
+            widget.bind("<Button-1>", lambda _e, k=key: self._on_library_card_click(k))
+            widget.bind("<Double-Button-1>", lambda _e, k=key: self._on_library_card_double_click(k))
+            widget.bind("<MouseWheel>", self._on_library_wheel)
+
+        photo = self._library_images.get(key)
+        if photo is not None:
+            image_label.configure(image=photo, text="")
+        return info
+
+    def _apply_library_card_state(self, key: str) -> None:
+        info = self._library_cards.get(key)
+        if info is None:
+            return
+        selected = key in self.library_selected
+        bg = CARD_SELECTED_BG if selected else PANEL
+        border = ACCENT if selected else BORDER
+        try:
+            info["frame"].configure(bg=bg, highlightbackground=border, highlightcolor=border)
+            info["title"].configure(bg=bg)
+            info["author"].configure(bg=bg)
+        except tk.TclError:
+            pass
+
+    def _on_library_card_click(self, key: str) -> None:
+        if key in self.library_selected:
+            self.library_selected.discard(key)
+        else:
+            self.library_selected.add(key)
+        self._apply_library_card_state(key)
+        self._update_library_controls()
+
+    def _on_library_card_double_click(self, key: str) -> None:
+        book = next((b for b in self.library_books if b.key == key), None)
+        if book is None:
+            return
+        self.library_selected.discard(key)
+        self._apply_library_card_state(key)
+        added, _already = self._add_books_to_selection([book])
+        self._update_library_controls()
+        if added:
+            self._add_log(f"Added textbook from your library: {book.title_with_subtitle()}", "success")
+            self.notebook.select(self.find_tab)
+
+    def _on_library_select_all(self) -> None:
+        self.library_selected = {b.key for b in self.library_filtered}
+        for key in list(self._library_cards):
+            self._apply_library_card_state(key)
+        self._update_library_controls()
+
+    def _on_library_clear_selection(self) -> None:
+        self.library_selected.clear()
+        for key in list(self._library_cards):
+            self._apply_library_card_state(key)
+        self._update_library_controls()
+
+    def _on_library_add_selected(self) -> None:
+        books = [b for b in self.library_filtered if b.key in self.library_selected]
+        if not books:
+            return
+        self.library_selected.clear()
+        for key in list(self._library_cards):
+            self._apply_library_card_state(key)
+        added, already = self._add_books_to_selection(books)
+        self._update_library_controls()
+        if added:
+            self._add_log(
+                f"Added {added} textbook{'s' if added != 1 else ''} from your library to the playlist"
+                + (f" ({already} already selected)." if already else "."), "success"
+            )
+            self.notebook.select(self.find_tab)
+        else:
+            self._add_log("Every selected library textbook is already in the playlist.", "warn")
+
+    def _on_library_remove_selected(self) -> None:
+        books = [b for b in self.library_books if b.key in self.library_selected]
+        if not books:
+            return
+        label = f"{len(books)} textbook{'s' if len(books) != 1 else ''}"
+        if not messagebox.askyesno(
+            "Remove from library",
+            f"Remove {label} from your library?\n\nPlaylists you already created are not changed.",
+            parent=self.root,
+        ):
+            return
+        for book in books:
+            self.storage.remove_book(book.key)
+        self.library_selected.clear()
+        self._add_log(f"Removed {label} from the library.", "dim")
+        self._refresh_library()
+
+    # -- cover images ----------------------------------------------------
+    def _queue_library_covers(self) -> None:
+        for book in self.library_books:
+            key = book.key
+            if key in self._library_images or key in self._library_no_cover or key in self._library_cover_requests:
+                continue
+            path = library.cached_cover(self.storage.data_dir, book)
+            if path is not None:
+                self._attach_library_cover(key, path)
+                continue
+            self._library_cover_requests.add(key)
+            self._submit_cover_task(book)
+
+    def _submit_cover_task(self, book: Book) -> None:
+        """Queue a cover download on daemon worker threads (never blocks app exit)."""
+        if not self._cover_threads:
+            for idx in range(3):
+                thread = threading.Thread(target=self._cover_worker, daemon=True, name=f"ytu-cover-{idx + 1}")
+                thread.start()
+                self._cover_threads.append(thread)
+        # Hand the worker its own copy of the book so UI-thread mutation cannot race.
+        self._cover_queue.put((book.key, Book.from_dict(book.to_dict()), self.storage.data_dir))
+
+    def _cover_worker(self) -> None:
+        while True:
+            item = self._cover_queue.get()
+            if item is None:
+                return
+            key, book, data_dir = item
+            try:
+                path = library.ensure_cover(book, data_dir)
+            except Exception:  # pragma: no cover - ensure_cover is defensive already
+                path = None
+            try:
+                self.events.put(("cover", key, str(path) if path else ""))
+            except Exception:  # pragma: no cover - interpreter shutting down
+                return
+
+    def _handle_cover_loaded(self, key: str, path_str: str) -> None:
+        self._library_cover_requests.discard(key)
+        if not path_str:
+            self._library_no_cover.add(key)
+            return
+        self._attach_library_cover(key, Path(path_str))
+
+    def _attach_library_cover(self, key: str, path: Path) -> None:
+        if key in self._library_images:
+            return
+        photo = self._load_cover_photo(path)
+        if photo is None:
+            self._library_no_cover.add(key)
+            return
+        self._library_images[key] = photo
+        card = self._library_cards.get(key)
+        if card is not None:
+            try:
+                card["image"].configure(image=photo, text="")
+            except tk.TclError:
+                pass
+
+    def _load_cover_photo(self, path: Path) -> Optional[tk.PhotoImage]:
+        try:
+            from PIL import Image, ImageTk
+        except Exception:  # pragma: no cover - Pillow is bundled
+            Image = None  # type: ignore[assignment]
+        if Image is not None:
+            try:
+                with Image.open(path) as img:
+                    img = img.convert("RGB")
+                    resample = getattr(Image, "Resampling", Image).LANCZOS
+                    img.thumbnail((self._cover_w, self._cover_h), resample)
+                    return ImageTk.PhotoImage(img, master=self.root)
+            except Exception as exc:  # noqa: BLE001 - a broken cache file just means no cover
+                logging.getLogger(__name__).debug("Could not load cover %s: %s", path, exc)
+                return None
+        try:
+            photo = tk.PhotoImage(file=str(path), master=self.root)
+            factor = max(photo.width() // max(1, self._cover_w), photo.height() // max(1, self._cover_h), 1)
+            if factor > 1:
+                photo = photo.subsample(factor, factor)
+            return photo
+        except Exception:  # pragma: no cover - Tk without PNG support
+            return None
+
+    def _shutdown_cover_pool(self) -> None:
+        threads, self._cover_threads = self._cover_threads, []
+        for _ in threads:
+            try:
+                self._cover_queue.put(None)
+            except Exception:  # pragma: no cover
+                pass
 
     # ==================================================================
     # Playlist creation
@@ -1533,6 +2002,7 @@ class App:
         self.topics_text.delete("1.0", "end")
         self._refresh_topics_count()
         self._refresh_playlists(select_id=record.id)
+        self._refresh_library()
         self.notebook.select(self.playlists_tab)
         topics = ", ".join(t.name for t in record.topic_objects())
         lines = [
@@ -2120,6 +2590,7 @@ class App:
                 self._updater.stop()
             if self._cancel_event is not None:
                 self._cancel_event.set()
+            self._shutdown_cover_pool()
             self.engine.close()
         except Exception:  # noqa: BLE001 - never block closing
             pass

@@ -41,6 +41,7 @@ for package in (
     "bs4",
     "requests",
     "certifi",
+    "PIL",  # Library tab cover thumbnails (PIL.Image, PIL.ImageTk)
 ):
     try:
         pkg_datas, pkg_binaries, pkg_hidden = collect_all(package)
@@ -59,7 +60,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=["tests", "pytest", "numpy", "pandas", "matplotlib", "PIL", "IPython", "notebook"],
+    excludes=["tests", "pytest", "numpy", "pandas", "matplotlib", "IPython", "notebook"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

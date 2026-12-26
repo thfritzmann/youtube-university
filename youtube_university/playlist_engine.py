@@ -445,12 +445,14 @@ class PlaylistEngine:
             selected = [v for v in selected if v.video_id not in failed_ids]
             for v in selected:
                 v.playlist_item_id = item_map.get(v.video_id, "")
-            if yt_id:
-                for book in book_list:
-                    try:
-                        self.storage.add_book(book)
-                    except Exception:  # pragma: no cover - library is best effort
-                        log.debug("Could not store book in library", exc_info=True)
+
+        # Every textbook used for a playlist is saved to the library (local or
+        # published playlists alike) so it shows up in the Library gallery.
+        for book in book_list:
+            try:
+                self.storage.add_book(book)
+            except Exception:  # pragma: no cover - library is best effort
+                log.debug("Could not store book in library", exc_info=True)
 
         record = self._build_record(name, final_description, book_list, topics, opts, selected, yt_id, now, now_iso)
         self.storage.save_playlist(record)
