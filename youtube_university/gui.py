@@ -559,7 +559,7 @@ class App:
         self.topics_text.grid(row=6, column=0, sticky="ew")
         self.topics_hint = ttk.Label(
             setup,
-            text="Empty = textbook topics · or your own, one per line",
+            text="Empty = textbook topics · or your own list, no textbook needed",
             style="PanelMuted.TLabel", justify="left", wraplength=440,
         )
         self.topics_hint.grid(row=7, column=0, sticky="w", pady=(2, 0))
@@ -1154,6 +1154,8 @@ class App:
             self._add_log(f"Removed textbook: {removed.title}", "dim")
             if not self.selected_books and self._name_autofilled:
                 self.name_var.set("")
+            if not self.selected_books:
+                self._refresh_topics_count()
 
     def _on_clear_books(self) -> None:
         if not self.selected_books:
@@ -1163,6 +1165,7 @@ class App:
         if self._name_autofilled:
             self.name_var.set("")
         self._add_log("Cleared selected textbooks.", "dim")
+        self._refresh_topics_count()
 
     def _on_add_by_isbn(self) -> None:
         raw = simpledialog.askstring("Add by ISBN", "Enter an ISBN-10 or ISBN-13:", parent=self.root)
@@ -1417,7 +1420,11 @@ class App:
     # Playlist creation
     # ==================================================================
     def _refresh_topics_count(self, _event: Any = None) -> None:
-        """Live counter for the optional topics box (e.g. "3 topics")."""
+        """Live counter for the optional topics box (e.g. "3 topics").
+
+        When no textbook is selected, the first topic also suggests a playlist
+        name (never overwrites a name the user typed).
+        """
         try:
             names = parse_topic_list(self.topics_text.get("1.0", "end"))
         except tk.TclError:
@@ -1428,6 +1435,14 @@ class App:
             self.topics_count_var.set(f"{len(names)} topics — first {MAX_CUSTOM_TOPICS} used")
         else:
             self.topics_count_var.set(f"{len(names)} topic{'s' if len(names) != 1 else ''}")
+        if not self.selected_books and (self._name_autofilled or not self.name_var.get().strip()):
+            if names:
+                suggested = f"{names[0]} — Video Companion"
+                if self.name_var.get() != suggested:
+                    self.name_var.set(suggested)
+                    self._name_autofilled = True
+            elif self._name_autofilled:
+                self.name_var.set("")
 
     def _collect_options(self) -> BuildOptions:
         try:
@@ -1459,13 +1474,18 @@ class App:
             messagebox.showinfo(config.APP_NAME, "Give your playlist a name first.")
             self.name_entry.focus_set()
             return
-        if not self.selected_books:
-            messagebox.showinfo(config.APP_NAME, "Add at least one textbook to build the playlist from.")
-            return
         try:
             options = self._collect_options()
         except ValueError as exc:
             messagebox.showinfo(config.APP_NAME, str(exc))
+            return
+        if not self.selected_books and not options.custom_topics:
+            messagebox.showinfo(
+                config.APP_NAME,
+                "Add at least one textbook — or type the topics you want in “Topics (optional)” "
+                "to build the playlist without a textbook.",
+            )
+            self.topics_text.focus_set()
             return
 
         publish = bool(self.publish_var.get())
@@ -1480,9 +1500,14 @@ class App:
             publish = False
 
         books = list(self.selected_books)
-        if options.custom_topics:
+        if options.custom_topics and books:
             self._add_log(
                 f"Creating “{name}” from {len(books)} textbook(s) using {len(options.custom_topics)} of your own topic(s) — "
+                "headless Chrome will search YouTube for each topic.", "info"
+            )
+        elif options.custom_topics:
+            self._add_log(
+                f"Creating “{name}” from {len(options.custom_topics)} of your own topic(s) (no textbook) — "
                 "headless Chrome will search YouTube for each topic.", "info"
             )
         else:
@@ -1605,10 +1630,14 @@ class App:
             f"Next check: {format_timestamp(record.next_update_at)}\n", "sub")
 
         add("\nBooks\n", "topic")
-        for book in record.book_objects():
-            add(f"  • {book.title_with_subtitle()} — {book.display_authors}"
-                + (f" ({book.published_year})" if book.published_year else "")
-                + (f"  [{book.isbn}]" if book.isbn else "") + "\n")
+        record_books = record.book_objects()
+        if record_books:
+            for book in record_books:
+                add(f"  • {book.title_with_subtitle()} — {book.display_authors}"
+                    + (f" ({book.published_year})" if book.published_year else "")
+                    + (f"  [{book.isbn}]" if book.isbn else "") + "\n")
+        else:
+            add("  (none — built from your own topics)\n", "meta")
         add("\nTopics\n", "topic")
         for topic in record.topic_objects():
             add(f"  • {topic.name}")

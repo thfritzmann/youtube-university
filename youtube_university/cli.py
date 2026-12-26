@@ -7,6 +7,7 @@ Examples::
     python -m youtube_university.cli create "Organic Chemistry" --book 9780073523323
     python -m youtube_university.cli create "Reading list" --book-file isbns.txt
     python -m youtube_university.cli create "Exam prep" --book-file isbns.txt --topics "Stereochemistry, Reaction Mechanisms"
+    python -m youtube_university.cli create "Stereochemistry Deep Dive" --topics "Stereochemistry, Reaction Mechanisms"
     python -m youtube_university.cli list
     python -m youtube_university.cli update <playlist-id-or-name>
     python -m youtube_university.cli update-all --due
@@ -266,12 +267,16 @@ def _cmd_topics(args: argparse.Namespace) -> int:
 def _cmd_create(args: argparse.Namespace) -> int:
     engine = _make_engine(args)
     refs, from_files = _collect_book_refs(args)
-    if not refs:
-        raise EngineError("Provide at least one --book ISBN_OR_QUERY or --book-file FILE.")
-    books = _resolve_books(engine, refs, skip_missing=from_files)
-    if not books:
-        raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
     custom = _custom_topics(args)
+    if not refs and not custom:
+        raise EngineError(
+            "Provide at least one --book ISBN_OR_QUERY, --book-file FILE, or --topics 'Topic A, Topic B'."
+        )
+    books: list[Book] = []
+    if refs:
+        books = _resolve_books(engine, refs, skip_missing=from_files)
+        if not books and not custom:
+            raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
     options = BuildOptions.from_settings(
         engine.settings,
         videos_per_topic=args.videos_per_topic,
@@ -337,8 +342,12 @@ def _cmd_show(args: argparse.Namespace) -> int:
     print(f"  last updated   : {format_timestamp(record.last_updated_at)}   last checked: {format_timestamp(record.last_checked_at)}")
     print(f"  auto-update    : {'on' if record.auto_update else 'off'} (every {record.update_interval_hours}h, next {format_timestamp(record.next_update_at)})")
     print("  books          :")
-    for book in record.book_objects():
-        print(f"    • {book.title_with_subtitle()} — {book.display_authors}  [{book.isbn}]")
+    shown_books = record.book_objects()
+    if shown_books:
+        for book in shown_books:
+            print(f"    • {book.title_with_subtitle()} — {book.display_authors}  [{book.isbn}]")
+    else:
+        print("    (none — built from your own topics)")
     print("  topics         : " + plan_summary(record.topic_objects()))
     for topic in record.topic_objects():
         print(f"    • {topic.name}: " + " | ".join(topic.queries))
@@ -604,9 +613,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=_cmd_topics)
 
-    p = sub.add_parser("create", help="Create a playlist from one or more textbooks")
+    p = sub.add_parser("create", help="Create a playlist from textbooks and/or your own topics")
     p.add_argument("name")
-    p.add_argument("--book", action="append", metavar="ISBN_OR_QUERY", help="Textbook ISBN or search phrase (repeatable)")
+    p.add_argument("--book", action="append", metavar="ISBN_OR_QUERY", help="Textbook ISBN or search phrase (repeatable); optional when --topics/--topic is given")
     p.add_argument("--book-file", action="append", metavar="FILE", help="Text/CSV file of ISBNs, one per line or comma separated (repeatable)")
     p.add_argument("--description", default="")
     p.add_argument("--videos-per-topic", type=int, default=None)

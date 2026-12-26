@@ -127,10 +127,12 @@ class RecordingEngine:
         self.settings = {}
         self.options = None
         self.name = None
+        self.books = None
         self.closed = False
 
     def create_playlist(self, name, books, options=None, publish=True, description="", on_progress=None):
         self.name = name
+        self.books = list(books)
         self.options = options
         return StubRecord()
 
@@ -220,6 +222,28 @@ class CustomTopicsCliTests(unittest.TestCase):
             engine.options.custom_topics, ["Stereochemistry", "Reaction Mechanisms", "NMR Spectroscopy"]
         )
         self.assertTrue(engine.closed)
+
+    def test_create_with_topics_only_needs_no_books(self):
+        # No --book / --book-file at all: --topics alone is enough.
+        engine = RecordingEngine(FakeFinder([]))
+        buf = io.StringIO()
+        with mock.patch.object(cli, "_make_engine", return_value=engine), contextlib.redirect_stdout(buf):
+            code = cli.main([
+                "--data-dir", ".", "create", "Topic Only",
+                "--topics", "Stereochemistry, Reaction Mechanisms", "--local",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(engine.name, "Topic Only")
+        self.assertEqual(engine.books, [])
+        self.assertEqual(engine.options.custom_topics, ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertTrue(engine.closed)
+
+    def test_create_without_books_or_topics_mentions_topics_in_error(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(["--data-dir", ".", "create", "Nothing"])
+        self.assertEqual(code, 1)
+        self.assertIn("--topics", err.getvalue())
 
     def test_create_without_topics_leaves_custom_topics_empty(self):
         book = make_book("9780470169827", "Organic Chemistry")

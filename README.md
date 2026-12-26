@@ -2,7 +2,7 @@
 
 **Turn textbooks into living YouTube playlists.**
 
-Pick a textbook — by searching for a topic or typing an ISBN — name a playlist, and YouTube University searches YouTube through a headless Chrome browser, selects the best videos covering the book's topics, and creates the playlist on your Google account. It then keeps watching: playlists refresh automatically and grow as new videos are published.
+Pick a textbook — by searching for a topic or typing an ISBN — or just type the topics you want yourself, name a playlist, and YouTube University searches YouTube through a headless Chrome browser, selects the best videos covering the book's topics (or your topics), and creates the playlist on your Google account. It then keeps watching: playlists refresh automatically and grow as new videos are published.
 
 | Find Textbooks | My Playlists |
 | --- | --- |
@@ -22,8 +22,8 @@ The installer bundles Python, tkinter, Chrome automation and all dependencies, s
 
 ## What it does
 
-1. **Find textbooks** — search by keyword ("organic chemistry", "operating system concepts") or add a book directly by ISBN-10 / ISBN-13. Metadata comes from the Open Library API, the Google Books API (optional key) and, as a fallback/enrichment path, headless-Chrome page parsing of Open Library and Google Books.
-2. **Derive a coverage plan** — the book's subjects, main title and a curated textbook-concept lexicon are turned into an ordered list of topics with ready-made YouTube search queries (e.g. *Operating Systems* → `Operating Systems lecture`, `Operating Systems explained`). Library noise (Dewey numbers, call numbers, foreign-language headings, "Textbooks") is filtered out. Prefer your own syllabus? Type a **list of topics** (in the *Topics (optional)* box or with `--topics`) and they are used instead of the derived ones.
+1. **Find textbooks (optional)** — search by keyword ("organic chemistry", "operating system concepts") or add a book directly by ISBN-10 / ISBN-13. Metadata comes from the Open Library API, the Google Books API (optional key) and, as a fallback/enrichment path, headless-Chrome page parsing of Open Library and Google Books. No textbook handy? Skip this step and supply your own topics instead — a playlist can be built from topics alone.
+2. **Build a coverage plan** — for a textbook, its subjects, main title and a curated textbook-concept lexicon are turned into an ordered list of topics with ready-made YouTube search queries (e.g. *Operating Systems* → `Operating Systems lecture`, `Operating Systems explained`). Library noise (Dewey numbers, call numbers, foreign-language headings, "Textbooks") is filtered out. Prefer your own syllabus — or have no textbook at all? Type a **list of topics** (in the *Topics (optional)* box or with `--topics`) and they are used instead of the derived ones.
 3. **Search YouTube in headless Chrome** — for every topic query a headless Chrome session loads YouTube's public search page ("Video" filter), reads the embedded `ytInitialData` JSON and extracts title, channel, duration, views, age and snippet for up to 20 videos.
 4. **Curate** — each candidate is scored for topic relevance, educational wording and popularity/freshness; clickbait wording, Shorts, livestreams and too-short videos are rejected. Videos are then chosen **round-robin across topics** (every topic gets its best video first) with a per-channel cap so one channel cannot dominate.
 5. **Create the playlist on YouTube** — Google sign-in uses the official OAuth 2.0 flow in your default browser. The playlist is created with an auto-written description (books, topics, ISBNs) and the selected videos are inserted via the YouTube Data API v3. You can also create a playlist **locally** and export it later.
@@ -48,7 +48,7 @@ python app.py            # or double-click start_app.bat
 
 On first launch the app creates `data/` and `data/settings.json`. The headless Chrome session starts on demand.
 
-Run the test suite (176 offline tests, no network/Chrome needed):
+Run the test suite (181 offline tests, no network/Chrome needed):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -63,9 +63,9 @@ python -m unittest discover -s tests -t .
 1. **Search** — type a subject and press *Search* (or Enter). Results show title, author, year and ISBN; select one to read its subjects and description below the list.
 2. **Add textbooks** — double-click a result or press **＋ Add selected textbook**. **＋ Add all** adds every textbook in the current results in one click (books already selected are skipped). Use **Add by ISBN…** to add a specific edition by ISBN-10/13.
    **＋ Import ISBNs…** takes a whole list at once: paste ISBN-10s/ISBN-13s (one per line, or separated by commas, tabs or spaces — rows copied from a spreadsheet or CSV work too) or use **Load from file…** to pick a `.txt` / `.csv`. A live counter shows how many valid ISBNs were detected; **Import** looks each one up in the background (the status bar shows progress and **Cancel** stops early, keeping the books found so far) and adds every textbook found to *Selected textbooks*. Invalid numbers and ISBNs with no metadata are listed in the summary at the end, and ISBNs that are already selected are skipped without another lookup.
-3. **Name the playlist** — a name is suggested from your first textbook; edit it freely.
+3. **Name the playlist** — a name is suggested from your first textbook (or, when no textbook is selected, from your first topic); edit it freely.
 4. **Options** — videos per topic, maximum videos, minimum length (minutes) and privacy (`private` / `unlisted` / `public`).
-5. **Topics (optional)** — leave the *Topics (optional)* box empty to derive the topics from the textbooks, or type your own list: one topic per line (commas and semicolons also work, and list markers such as `1.`, `-` or `•` are ignored). A live counter next to the label shows how many topics were recognised (up to 30 are used). Your topics **replace** the textbook-derived ones: every topic gets the usual searches (`Topic lecture`, `Topic explained`, …), the playlist description lists them, and the living-playlist updater keeps searching them in future updates. The topics in *My Playlists* are tagged *(your topic)*.
+5. **Topics (optional)** — leave the *Topics (optional)* box empty to derive the topics from the textbooks, or type your own list: one topic per line (commas and semicolons also work, and list markers such as `1.`, `-` or `•` are ignored). A live counter next to the label shows how many topics were recognised (up to 30 are used). Your topics **replace** the textbook-derived ones: every topic gets the usual searches (`Topic lecture`, `Topic explained`, …), the playlist description lists them, and the living-playlist updater keeps searching them in future updates. The topics in *My Playlists* are tagged *(your topic)*. **A textbook is not required:** leave *Selected textbooks* empty, enter your topics and press *Create playlist* — the playlist is built from those topics alone (its description notes it was made from a custom list of topics).
 6. **Create playlist** — keep *Publish to my YouTube account* checked to create it on YouTube (ask you to create it locally if you are not signed in), then press **▶ Create playlist**. The status bar shows progress and the Activity log records every search and selection. After a playlist is created the form is cleared, including the topics box.
 
 ### My Playlists tab
@@ -188,9 +188,9 @@ search QUERY [--limit N] [--json]      Search textbooks by topic or ISBN
 isbn ISBN                              Look up an ISBN and preview its topic plan
 topics ISBN... | --book-file FILE ...   Show topics and YouTube queries for books
     [--search QUERY] [--topics "A, B" | --topic TOPIC ...]
-create NAME --book ISBN_OR_QUERY ...   Create a playlist (repeat --book for several books)
+create NAME --book ISBN_OR_QUERY ...   Create a playlist (repeat --book for several books; optional with --topics)
     [--book-file FILE ...]               ...or load ISBNs from text/CSV files (one per line or comma separated)
-    [--topics "A, B" | --topic TOPIC ...]  ...and/or supply your own topics (replaces the book-derived ones)
+    [--topics "A, B" | --topic TOPIC ...]  ...and/or supply your own topics (replaces the book-derived ones; works without any book)
     [--videos-per-topic N] [--max-videos N] [--min-minutes N] [--max-per-channel N]
     [--max-topics N] [--queries-per-topic N] [--privacy private|unlisted|public]
     [--update-hours N] [--max-new N] [--description TEXT] [--local]
@@ -228,6 +228,9 @@ python -m youtube_university.cli create "Reading List Companion" --book-file isb
 python -m youtube_university.cli topics --topics "Stereochemistry, Reaction Mechanisms"
 python -m youtube_university.cli create "Organic Chemistry — Exam Prep" --book 9780470169827 \
     --topics "Stereochemistry, Reaction Mechanisms, NMR Spectroscopy" --topic "Retrosynthesis" --local
+
+# No textbook: build the playlist from your own topics alone
+python -m youtube_university.cli create "Stereochemistry Deep Dive" --topics "Stereochemistry, Reaction Mechanisms" --local
 
 # Publish it to YouTube later (after `signin`)
 python -m youtube_university.cli signin
@@ -350,7 +353,7 @@ youtube university/
 │  └─ version_info.txt        exe version resource (regenerated by the build)
 ├─ .github/workflows/
 │  └─ release.yml             CI: test → build installer → attach to GitHub Release on v* tags
-└─ tests/                     176 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, custom topics, Telegram notifications)
+└─ tests/                     181 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, custom topics, Telegram notifications)
 ```
 
 ---

@@ -360,6 +360,58 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(stored.settings["custom_topics"], ["Stereochemistry", "Reaction Mechanisms"])
         self.assertEqual(stored.active_count(), 6 + len(added))
 
+    def test_create_playlist_from_topics_only(self):
+        # No textbook: the playlist is built from the user's topics alone.
+        self.scraper.results = self.custom_topic_results()
+        options = BuildOptions.from_settings(
+            self.settings, videos_per_topic=3, custom_topics=["Stereochemistry", "Reaction Mechanisms"]
+        )
+        record = self.engine.create_playlist(
+            "Topic Only", [], options=options, publish=False, on_progress=self.progress_cb
+        )
+        self.assertEqual(record.books, [])
+        self.assertEqual([t["name"] for t in record.topics], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertEqual(record.active_count(), 6)
+        self.assertEqual({v["topic"] for v in record.videos}, {"Stereochemistry", "Reaction Mechanisms"})
+        # No textbook metadata lookups or 'books' progress stage happened.
+        self.assertEqual(self.finder.enriched, [])
+        self.assertNotIn("books", [stage for stage, _, _ in self.progress])
+        self.assertTrue(
+            record.description.startswith("Auto-curated by YouTube University from a custom list of topics.")
+        )
+        self.assertIn("Topics covered: Stereochemistry, Reaction Mechanisms.", record.description)
+        self.assertNotIn("from:\n", record.description)
+        self.assertEqual(record.settings["custom_topics"], ["Stereochemistry", "Reaction Mechanisms"])
+        fractions = [f for _, _, f in self.progress]
+        self.assertEqual(fractions, sorted(fractions))
+        self.assertEqual(fractions[-1], 1.0)
+
+    def test_topic_only_playlist_updates(self):
+        self.scraper.results = self.custom_topic_results()
+        options = BuildOptions.from_settings(
+            self.settings, videos_per_topic=3, custom_topics=["Stereochemistry"]
+        )
+        record = self.engine.create_playlist("Topic Only", [], options=options, publish=False)
+        self.assertEqual(record.active_count(), 3)
+        self.scraper.queries.clear()
+        self.scraper.results["Stereochemistry lecture"].append(
+            vid("st4", "Stereochemistry Lecture 4: Optical Activity", "NewChan", 40_000)
+        )
+        added = self.engine.update_playlist(record.id)
+        self.assertIn("st4", [v.video_id for v in added])
+        self.assertTrue(all(v.topic == "Stereochemistry" for v in added))
+        # The update keeps using the playlist's topics.
+        self.assertTrue(self.scraper.queries)
+        self.assertTrue(all(q.startswith("Stereochemistry") for q in self.scraper.queries))
+        self.assertEqual(self.storage.get_playlist(record.id).books, [])
+
+    def test_no_books_and_no_topics_is_rejected(self):
+        options = BuildOptions.from_settings(self.settings)
+        with self.assertRaises(EngineError) as ctx:
+            self.engine.create_playlist("Name", [], options=options, publish=False)
+        self.assertIn("textbook or enter at least one topic", str(ctx.exception))
+        self.assertEqual(self.storage.list_playlists(), [])
+
     def test_blank_custom_topics_fall_back_to_textbook_topics(self):
         record = self.make(custom_topics=["   ", ",", ""])
         self.assertEqual([t["name"] for t in record.topics][:2], ["Organic Chemistry", "Biochemistry"])

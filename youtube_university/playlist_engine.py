@@ -289,14 +289,18 @@ class PlaylistEngine:
         return candidates, errors
 
     def _compose_description(self, books: Sequence[Book], topics: Sequence[Topic]) -> str:
-        lines = ["Auto-curated by YouTube University from:"]
-        for book in books:
-            bits = [book.title_with_subtitle()]
-            if book.authors:
-                bits.append(f"by {book.display_authors}")
-            year = f" ({book.published_year})" if book.published_year else ""
-            isbn = f" · ISBN {book.isbn}" if book.isbn else ""
-            lines.append(f"• {bits[0]} — {bits[1]}{year}{isbn}" if len(bits) > 1 else f"• {bits[0]}{year}{isbn}")
+        if books:
+            lines = ["Auto-curated by YouTube University from:"]
+            for book in books:
+                bits = [book.title_with_subtitle()]
+                if book.authors:
+                    bits.append(f"by {book.display_authors}")
+                year = f" ({book.published_year})" if book.published_year else ""
+                isbn = f" · ISBN {book.isbn}" if book.isbn else ""
+                lines.append(f"• {bits[0]} — {bits[1]}{year}{isbn}" if len(bits) > 1 else f"• {bits[0]}{year}{isbn}")
+        else:
+            # Topic-only playlist: no textbook was selected.
+            lines = ["Auto-curated by YouTube University from a custom list of topics."]
         if topics:
             lines.append("")
             lines.append(f"Topics covered: {plan_summary(topics)}.")
@@ -333,26 +337,31 @@ class PlaylistEngine:
         on_progress: Optional[ProgressFn] = None,
         cancel: Optional[threading.Event] = None,
     ) -> PlaylistRecord:
-        """Create a playlist covering ``books`` and (optionally) publish it to YouTube."""
+        """Create a playlist covering ``books`` and/or the user's own topics.
+
+        A textbook is optional when ``options.custom_topics`` supplies at least
+        one topic: the playlist is built from those topics alone.
+        """
         progress = on_progress or _noop_progress
         name = " ".join(str(name or "").split())
         if not name:
             raise EngineError("Please give the playlist a name.")
-        book_list = [Book.from_dict(b.to_dict() if isinstance(b, Book) else b) for b in (books or [])]
-        if not book_list:
-            raise EngineError("Select at least one textbook first.")
         opts = options or BuildOptions.from_settings(self.settings)
+        book_list = [Book.from_dict(b.to_dict() if isinstance(b, Book) else b) for b in (books or [])]
+        if not book_list and not opts.custom_topics:
+            raise EngineError("Select at least one textbook or enter at least one topic first.")
         self._check_cancel(cancel)
 
         # 1) enrich metadata -------------------------------------------------
-        self._emit(progress, "books", "Enriching textbook metadata…", 0.02)
-        enriched: list[Book] = []
-        total_books = max(1, len(book_list))
-        for idx, book in enumerate(book_list):
-            self._check_cancel(cancel)
-            enriched.append(self.finder.enrich(book))
-            self._emit(progress, "books", f"Prepared: {book.title}", 0.02 + 0.08 * ((idx + 1) / total_books))
-        book_list = enriched
+        if book_list:
+            self._emit(progress, "books", "Enriching textbook metadata…", 0.02)
+            enriched: list[Book] = []
+            total_books = max(1, len(book_list))
+            for idx, book in enumerate(book_list):
+                self._check_cancel(cancel)
+                enriched.append(self.finder.enrich(book))
+                self._emit(progress, "books", f"Prepared: {book.title}", 0.02 + 0.08 * ((idx + 1) / total_books))
+            book_list = enriched
 
         # 2) topics ------------------------------------------------------------
         if opts.custom_topics:
@@ -389,7 +398,7 @@ class PlaylistEngine:
         if not selected:
             raise EngineError(
                 "No suitable videos were found. Try lowering the minimum duration in Settings, "
-                "or pick a textbook with more specific subjects."
+                "or use more specific topics (or another textbook)."
             )
         self._emit(progress, "rank", selection_report(selected, topics), 0.79)
 
