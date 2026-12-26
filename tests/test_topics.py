@@ -2,13 +2,17 @@ import unittest
 
 from youtube_university.models import Book
 from youtube_university.topics import (
+    MAX_CUSTOM_TOPICS,
     build_queries,
     clean_subject,
+    clean_topic_name,
     concepts_in_text,
     extract_topics,
+    parse_topic_list,
     smart_title,
     topic_from_title,
     topic_tokens,
+    topics_from_names,
 )
 
 
@@ -141,6 +145,62 @@ class TestExtractTopics(unittest.TestCase):
         self.assertIn("Recursion", found)
         self.assertIn("Dynamic Programming", found)
         self.assertNotIn("Organic Chemistry", found)
+
+
+class TestCustomTopics(unittest.TestCase):
+    def test_one_per_line(self):
+        text = "Stereochemistry\nReaction Mechanisms\n  NMR Spectroscopy  \n"
+        self.assertEqual(parse_topic_list(text), ["Stereochemistry", "Reaction Mechanisms", "NMR Spectroscopy"])
+
+    def test_commas_and_semicolons(self):
+        self.assertEqual(
+            parse_topic_list("Organic Chemistry, Stereochemistry; Reaction Mechanisms\nNMR"),
+            ["Organic Chemistry", "Stereochemistry", "Reaction Mechanisms", "NMR"],
+        )
+
+    def test_markers_stripped(self):
+        text = "1. Organic Chemistry\n- Stereochemistry\n* Reaction Mechanisms\n2) NMR Spectroscopy\n(3) Spectroscopy\n• Acids\n"
+        self.assertEqual(
+            parse_topic_list(text),
+            ["Organic Chemistry", "Stereochemistry", "Reaction Mechanisms", "NMR Spectroscopy", "Spectroscopy", "Acids"],
+        )
+        self.assertEqual(clean_topic_name("  -  Organic   Chemistry. "), "Organic Chemistry")
+        # Numbers that are part of the topic are kept.
+        self.assertEqual(parse_topic_list("3D Graphics\n3.5 GPA"), ["3D Graphics", "3.5 GPA"])
+
+    def test_deduped_case_insensitively_in_order(self):
+        text = "Organic Chemistry, organic chemistry, BIOCHEMISTRY, Biochemistry, Organic Chemistry"
+        self.assertEqual(parse_topic_list(text), ["Organic Chemistry", "BIOCHEMISTRY"])
+
+    def test_empty_and_blank_inputs(self):
+        for value in ("", "   \n  \n", ",,,;;;", None, [], ["  ", ""]):
+            self.assertEqual(parse_topic_list(value), [])
+
+    def test_list_input_is_not_split_on_commas(self):
+        self.assertEqual(parse_topic_list(["Calculus, Early Transcendentals", "Linear Algebra"]), [
+            "Calculus, Early Transcendentals", "Linear Algebra",
+        ])
+
+    def test_max_topics(self):
+        text = "\n".join(f"Topic {i}" for i in range(10))
+        self.assertEqual(len(parse_topic_list(text, max_topics=4)), 4)
+        self.assertEqual(parse_topic_list(text, max_topics=4)[-1], "Topic 3")
+
+    def test_topics_from_names(self):
+        topics = topics_from_names(["Stereochemistry", "Reaction Mechanisms"], queries_per_topic=3)
+        self.assertEqual([t.name for t in topics], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertTrue(all(t.source == "user" for t in topics))
+        self.assertEqual(topics[0].queries, build_queries("Stereochemistry", 3))
+        self.assertEqual(len(topics[0].queries), 3)
+        self.assertEqual(topics[0].weight, 1.0)
+
+    def test_topics_from_names_caps_count(self):
+        names = [f"Topic {i}" for i in range(MAX_CUSTOM_TOPICS + 5)]
+        self.assertEqual(len(topics_from_names(names)), MAX_CUSTOM_TOPICS)
+
+    def test_long_topic_names_are_truncated(self):
+        name = clean_topic_name("x" * 500)
+        self.assertLessEqual(len(name), 120)
 
 
 if __name__ == "__main__":

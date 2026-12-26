@@ -26,6 +26,7 @@ from .isbn import clean_isbn, load_isbn_file, normalize_isbn, parse_isbn_list, s
 from .models import Book, PlaylistRecord, Video, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
 from .storage import Storage
+from .topics import MAX_CUSTOM_TOPICS, parse_topic_list
 from .updater import AutoUpdater, describe_next_due, next_due_time
 from .youtube_api import ClientSecretMissing, NotSignedIn, QuotaExceeded, YouTubeError
 
@@ -110,6 +111,7 @@ class App:
         self.min_minutes_var = tk.StringVar(value=str(max(0, int(self.settings.get("min_duration_seconds", 180)) // 60)))
         self.privacy_var = tk.StringVar(value=str(self.settings.get("privacy", "private")))
         self.publish_var = tk.BooleanVar(value=True)
+        self.topics_count_var = tk.StringVar(value="")
         self.account_var = tk.StringVar(value="Not signed in")
         self.status_var = tk.StringVar(value="Ready.")
         self.playlists_info_var = tk.StringVar(value="")
@@ -482,9 +484,9 @@ class App:
         setup.grid(row=1, column=1, rowspan=2, sticky="nsew")
         setup.columnconfigure(0, weight=1)
         setup.rowconfigure(3, weight=1)
-        setup.rowconfigure(9, weight=2)
+        setup.rowconfigure(12, weight=2)
 
-        ttk.Label(setup, text="2 · Playlist setup", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 6))
+        ttk.Label(setup, text="2 · Playlist setup", style="Section.TLabel").grid(row=0, column=0, sticky="w", pady=(0, 4))
 
         name_frame = ttk.Frame(setup, style="Panel.TFrame")
         name_frame.grid(row=1, column=0, sticky="ew")
@@ -495,7 +497,7 @@ class App:
         self.name_entry.bind("<KeyRelease>", self._on_name_typed)
 
         sel_header = ttk.Frame(setup, style="Panel.TFrame")
-        sel_header.grid(row=2, column=0, sticky="ew", pady=(10, 4))
+        sel_header.grid(row=2, column=0, sticky="ew", pady=(6, 2))
         sel_header.columnconfigure(0, weight=1)
         ttk.Label(sel_header, text="Selected textbooks", style="PanelMuted.TLabel").grid(row=0, column=0, sticky="w")
         self.clear_books_button = ttk.Button(sel_header, text="Clear", style="Small.TButton", command=self._on_clear_books)
@@ -508,7 +510,7 @@ class App:
         sel_wrap.columnconfigure(0, weight=1)
         sel_wrap.rowconfigure(0, weight=1)
         self.selected_tree = ttk.Treeview(
-            sel_wrap, columns=("title", "author"), show="headings", selectmode="browse", height=4
+            sel_wrap, columns=("title", "author"), show="headings", selectmode="browse", height=2
         )
         self.selected_tree.heading("title", text="Textbook", anchor="w")
         self.selected_tree.heading("author", text="Author", anchor="w")
@@ -521,7 +523,7 @@ class App:
 
         # options grid
         opts = ttk.Frame(setup, style="Panel.TFrame")
-        opts.grid(row=4, column=0, sticky="ew", pady=(10, 4))
+        opts.grid(row=4, column=0, sticky="ew", pady=(6, 2))
         for col in range(4):
             opts.columnconfigure(col, weight=1)
         ttk.Label(opts, text="Videos / topic", style="PanelMuted.TLabel").grid(row=0, column=0, sticky="w")
@@ -540,26 +542,68 @@ class App:
         self.privacy_box.grid(row=1, column=3, sticky="ew", padx=(6, 0), ipady=2)
         self._busy_widgets += [self.videos_per_topic_spin, self.max_videos_spin, self.min_minutes_spin, self.privacy_box]
 
+        # optional topics supplied by the user (empty = derived from the textbooks)
+        topics_header = ttk.Frame(setup, style="Panel.TFrame")
+        topics_header.grid(row=5, column=0, sticky="ew", pady=(6, 2))
+        topics_header.columnconfigure(0, weight=1)
+        ttk.Label(topics_header, text="Topics (optional)", style="PanelMuted.TLabel").grid(row=0, column=0, sticky="w")
+        ttk.Label(topics_header, textvariable=self.topics_count_var, style="PanelMuted.TLabel").grid(
+            row=0, column=1, sticky="e"
+        )
+        self.topics_text = tk.Text(
+            setup, height=2, wrap="word", bg=FIELD, fg=TEXT, insertbackground=TEXT,
+            relief="flat", borderwidth=0, highlightthickness=1, highlightbackground=BORDER,
+            highlightcolor=ACCENT, padx=8, pady=4, font=FONT_SMALL,
+            selectbackground="#4a2226", selectforeground="#ffffff",
+        )
+        self.topics_text.grid(row=6, column=0, sticky="ew")
+        self.topics_hint = ttk.Label(
+            setup,
+            text="Empty = textbook topics · or your own, one per line",
+            style="PanelMuted.TLabel", justify="left", wraplength=440,
+        )
+        self.topics_hint.grid(row=7, column=0, sticky="w", pady=(2, 0))
+
+        def _resize_topics_hint(event: tk.Event) -> None:
+            width = max(180, int(event.width) - 8)
+            try:
+                current = int(self.topics_hint.cget("wraplength") or 0)
+                if abs(current - width) > 4:
+                    self.topics_hint.configure(wraplength=width)
+            except tk.TclError:
+                pass
+
+        setup.bind("<Configure>", _resize_topics_hint)
+
+        def _on_topics_modified(_event: Any = None) -> None:
+            # Fires for typing, paste, undo and programmatic edits alike.
+            if self.topics_text.edit_modified():
+                self.topics_text.edit_modified(False)
+                self._refresh_topics_count()
+
+        self.topics_text.bind("<<Modified>>", _on_topics_modified)
+        self.topics_text.bind("<KeyRelease>", self._refresh_topics_count)
+
         self.publish_check = ttk.Checkbutton(
             setup,
             text="Publish to my YouTube account (uncheck to keep local only)",
             variable=self.publish_var,
         )
-        self.publish_check.grid(row=5, column=0, sticky="w", pady=(8, 6))
+        self.publish_check.grid(row=8, column=0, sticky="w", pady=(6, 4))
         self._busy_widgets.append(self.publish_check)
 
         self.create_button = ttk.Button(
             setup, text="▶  Create playlist", style="Accent.TButton", command=self._on_create_playlist
         )
-        self.create_button.grid(row=6, column=0, sticky="ew", pady=(0, 8))
+        self.create_button.grid(row=9, column=0, sticky="ew", pady=(0, 8))
         self._busy_widgets.append(self.create_button)
 
-        ttk.Label(setup, text="Activity", style="PanelMuted.TLabel").grid(row=8, column=0, sticky="w", pady=(6, 3))
+        ttk.Label(setup, text="Activity", style="PanelMuted.TLabel").grid(row=11, column=0, sticky="w", pady=(4, 2))
         log_wrap = ttk.Frame(setup, style="Card.TFrame")
-        log_wrap.grid(row=9, column=0, sticky="nsew")
+        log_wrap.grid(row=12, column=0, sticky="nsew")
         log_wrap.columnconfigure(0, weight=1)
         log_wrap.rowconfigure(0, weight=1)
-        self.log_text = self._make_text(log_wrap, height=6, mono=True, bg=FIELD)
+        self.log_text = self._make_text(log_wrap, height=5, mono=True, bg=FIELD)
         self.log_text.grid(row=0, column=0, sticky="nsew")
         log_scroll = ttk.Scrollbar(log_wrap, orient="vertical", command=self.log_text.yview)
         log_scroll.grid(row=0, column=1, sticky="ns")
@@ -1372,6 +1416,19 @@ class App:
     # ==================================================================
     # Playlist creation
     # ==================================================================
+    def _refresh_topics_count(self, _event: Any = None) -> None:
+        """Live counter for the optional topics box (e.g. "3 topics")."""
+        try:
+            names = parse_topic_list(self.topics_text.get("1.0", "end"))
+        except tk.TclError:
+            return
+        if not names:
+            self.topics_count_var.set("")
+        elif len(names) > MAX_CUSTOM_TOPICS:
+            self.topics_count_var.set(f"{len(names)} topics — first {MAX_CUSTOM_TOPICS} used")
+        else:
+            self.topics_count_var.set(f"{len(names)} topic{'s' if len(names) != 1 else ''}")
+
     def _collect_options(self) -> BuildOptions:
         try:
             per_topic = int(self.videos_per_topic_var.get())
@@ -1385,12 +1442,14 @@ class App:
             raise ValueError("Max videos must be between 1 and 200.")
         if not (0 <= min_minutes <= 180):
             raise ValueError("Minimum length must be between 0 and 180 minutes.")
+        custom_topics = parse_topic_list(self.topics_text.get("1.0", "end"))
         return BuildOptions.from_settings(
             self.settings,
             videos_per_topic=per_topic,
             max_videos=max_videos,
             min_duration_seconds=min_minutes * 60,
             privacy=self.privacy_var.get() if self.privacy_var.get() in PRIVACY_CHOICES else "private",
+            custom_topics=custom_topics,
             auto_update=True,
         )
 
@@ -1421,9 +1480,15 @@ class App:
             publish = False
 
         books = list(self.selected_books)
-        self._add_log(
-            f"Creating “{name}” from {len(books)} textbook(s) — headless Chrome will search YouTube for each topic.", "info"
-        )
+        if options.custom_topics:
+            self._add_log(
+                f"Creating “{name}” from {len(books)} textbook(s) using {len(options.custom_topics)} of your own topic(s) — "
+                "headless Chrome will search YouTube for each topic.", "info"
+            )
+        else:
+            self._add_log(
+                f"Creating “{name}” from {len(books)} textbook(s) — headless Chrome will search YouTube for each topic.", "info"
+            )
 
         def target(cancel: threading.Event) -> PlaylistRecord:
             return self.engine.create_playlist(
@@ -1440,6 +1505,8 @@ class App:
         self._render_selected_books()
         self.name_var.set("")
         self._name_autofilled = True
+        self.topics_text.delete("1.0", "end")
+        self._refresh_topics_count()
         self._refresh_playlists(select_id=record.id)
         self.notebook.select(self.playlists_tab)
         topics = ", ".join(t.name for t in record.topic_objects())
@@ -1544,7 +1611,10 @@ class App:
                 + (f"  [{book.isbn}]" if book.isbn else "") + "\n")
         add("\nTopics\n", "topic")
         for topic in record.topic_objects():
-            add(f"  • {topic.name}\n")
+            add(f"  • {topic.name}")
+            if topic.source == "user":
+                add("  (your topic)", "meta")
+            add("\n")
             add("      searches: " + " | ".join(topic.queries) + "\n", "meta")
 
         videos = record.video_objects()

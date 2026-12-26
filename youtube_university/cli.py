@@ -6,6 +6,7 @@ Examples::
     python -m youtube_university.cli topics 9780073523323
     python -m youtube_university.cli create "Organic Chemistry" --book 9780073523323
     python -m youtube_university.cli create "Reading list" --book-file isbns.txt
+    python -m youtube_university.cli create "Exam prep" --book-file isbns.txt --topics "Stereochemistry, Reaction Mechanisms"
     python -m youtube_university.cli list
     python -m youtube_university.cli update <playlist-id-or-name>
     python -m youtube_university.cli update-all --due
@@ -26,7 +27,13 @@ from .isbn import load_isbn_file, normalize_isbn
 from .models import Book, format_timestamp
 from .playlist_engine import BuildOptions, CancelledError, EngineError, PlaylistEngine
 from .storage import Storage
-from .topics import extract_topics, plan_summary
+from .topics import (
+    MAX_CUSTOM_TOPICS,
+    extract_topics,
+    parse_topic_list,
+    plan_summary,
+    topics_from_names,
+)
 from .youtube_api import (
     ClientSecretMissing,
     NotSignedIn,
@@ -187,8 +194,38 @@ def _collect_book_refs(args: argparse.Namespace) -> tuple[list[str], bool]:
     return refs, from_files
 
 
+def _custom_topics(args: argparse.Namespace) -> list[str]:
+    """Topics the user supplied with ``--topics`` (a list) and/or ``--topic`` (repeatable).
+
+    ``--topics`` is split on newlines, commas and semicolons; each ``--topic``
+    value counts as one topic (even if it contains a comma). Duplicates are
+    removed case-insensitively and the result is capped at MAX_CUSTOM_TOPICS.
+    """
+    names: list[str] = []
+    raw = getattr(args, "topics", None)
+    if raw:
+        names.extend(parse_topic_list(raw))
+    for single in getattr(args, "topic", None) or []:
+        names.extend(parse_topic_list([single]))
+    unique: list[str] = []
+    seen: set[str] = set()
+    for name in names:
+        key = name.lower()
+        if key not in seen:
+            seen.add(key)
+            unique.append(name)
+    if len(unique) > MAX_CUSTOM_TOPICS:
+        print(
+            f"Note: using the first {MAX_CUSTOM_TOPICS} of {len(unique)} topics.",
+            file=sys.stderr,
+        )
+        unique = unique[:MAX_CUSTOM_TOPICS]
+    return unique
+
+
 def _cmd_topics(args: argparse.Namespace) -> int:
     engine = _make_engine(args)
+    custom = _custom_topics(args)
     refs = list(args.books)
     file_refs, from_files = _collect_book_refs(args)
     refs.extend(file_refs)
@@ -198,17 +235,27 @@ def _cmd_topics(args: argparse.Namespace) -> int:
             raise EngineError(f"No textbook found for {args.search!r}.")
         print(f"Using: {results[0].title_with_subtitle()} ({results[0].display_authors})")
         refs.append(results[0].isbn or results[0].title)
-    if not refs:
-        raise EngineError("Provide at least one ISBN, --book-file FILE or --search QUERY.")
-    books = _resolve_books(engine, refs, skip_missing=from_files)
-    if not books:
-        raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
-    enriched = [engine.finder.enrich(b) for b in books]
-    topics = extract_topics(enriched, max_topics=args.max_topics, queries_per_topic=args.queries_per_topic)
+    if not refs and not custom:
+        raise EngineError(
+            "Provide at least one ISBN, --book-file FILE, --search QUERY or --topics 'Topic A, Topic B'."
+        )
+    enriched: list[Book] = []
+    if refs:
+        books = _resolve_books(engine, refs, skip_missing=from_files)
+        if not books and not custom:
+            raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
+        enriched = [engine.finder.enrich(b) for b in books]
+    if custom:
+        topics = topics_from_names(custom, queries_per_topic=args.queries_per_topic)
+    else:
+        topics = extract_topics(enriched, max_topics=args.max_topics, queries_per_topic=args.queries_per_topic)
     if args.json:
         print(json.dumps([t.to_dict() for t in topics], indent=2, ensure_ascii=False))
         return 0
-    print(f"Playlist plan for: {', '.join(b.title for b in enriched)}")
+    if enriched:
+        print(f"Playlist plan for: {', '.join(b.title for b in enriched)}")
+    if custom:
+        print("Using your topics (topics are not derived from the textbooks):")
     for idx, topic in enumerate(topics, 1):
         print(f"  {idx}. {topic.name}  [{topic.source}]")
         for query in topic.queries:
@@ -224,17 +271,19 @@ def _cmd_create(args: argparse.Namespace) -> int:
     books = _resolve_books(engine, refs, skip_missing=from_files)
     if not books:
         raise EngineError("None of the supplied ISBNs could be resolved to a textbook.")
+    custom = _custom_topics(args)
     options = BuildOptions.from_settings(
         engine.settings,
         videos_per_topic=args.videos_per_topic,
         max_videos=args.max_videos,
-        min_duration_seconds=args.min_minutes * 60,
+        min_duration_seconds=(args.min_minutes * 60) if args.min_minutes is not None else None,
         max_per_channel=args.max_per_channel,
         max_topics=args.max_topics,
         queries_per_topic=args.queries_per_topic,
         privacy=args.privacy,
         update_interval_hours=args.update_hours,
         max_new_per_update=args.max_new,
+        custom_topics=custom,
     )
     try:
         record = engine.create_playlist(
@@ -548,6 +597,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("books", nargs="*", help="ISBNs")
     p.add_argument("--book-file", action="append", metavar="FILE", help="Text/CSV file of ISBNs (repeatable)")
     p.add_argument("--search", help="Use the top textbook result for this query")
+    p.add_argument("--topics", metavar="LIST", help="Use your own topics (comma/semicolon/newline separated) instead of textbook topics")
+    p.add_argument("--topic", action="append", metavar="TOPIC", help="Use one custom topic (repeatable)")
     p.add_argument("--max-topics", type=int, default=5)
     p.add_argument("--queries-per-topic", type=int, default=2)
     p.add_argument("--json", action="store_true")
@@ -564,6 +615,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--max-per-channel", type=int, default=None)
     p.add_argument("--max-topics", type=int, default=None)
     p.add_argument("--queries-per-topic", type=int, default=None)
+    p.add_argument("--topics", metavar="LIST", help="Your own topics for the playlist, comma/semicolon/newline separated (overrides textbook topics)")
+    p.add_argument("--topic", action="append", metavar="TOPIC", help="Your own topic (repeatable)")
     p.add_argument("--privacy", choices=["private", "unlisted", "public"], default=None)
     p.add_argument("--update-hours", type=int, default=None)
     p.add_argument("--max-new", type=int, default=None)

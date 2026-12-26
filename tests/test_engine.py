@@ -17,7 +17,7 @@ from youtube_university.playlist_engine import (
     check_video_available,
 )
 from youtube_university.storage import Storage
-from youtube_university.topics import extract_topics
+from youtube_university.topics import MAX_CUSTOM_TOPICS, extract_topics
 from youtube_university.youtube_api import NotSignedIn, QuotaExceeded
 from youtube_university.youtube_scraper import ScrapeError
 
@@ -279,6 +279,98 @@ class EngineTests(unittest.TestCase):
         record = self.make(max_videos=3)
         self.assertEqual(record.active_count(), 3)
         self.assertEqual([v["topic"] for v in record.videos], ["Organic Chemistry", "Biochemistry", "Organic Chemistry"])
+
+    # -- user-supplied topics --------------------------------------------
+    def custom_topic_results(self):
+        """Search results for a playlist whose topics were supplied by the user."""
+        return {
+            "Stereochemistry lecture": [
+                vid("st1", "Stereochemistry Lecture 1: Chirality", "ChemProf", 220_000),
+                vid("st2", "Stereochemistry Lecture 2: Enantiomers", "ChemTutor", 120_000),
+                vid("st3", "Stereochemistry Lecture 3: Diastereomers", "ChemProf", 80_000),
+            ],
+            "Stereochemistry explained": [
+                vid("st2", "Stereochemistry Lecture 2: Enantiomers", "ChemTutor", 120_000),
+            ],
+            "Reaction Mechanisms lecture": [
+                vid("rm1", "Reaction Mechanisms Lecture 1: Substitution", "MechProf", 180_000),
+                vid("rm2", "Reaction Mechanisms Lecture 2: Elimination", "MechTutor", 90_000),
+                vid("rm3", "Reaction Mechanisms Lecture 3: Addition", "MechProf", 60_000),
+            ],
+            "Reaction Mechanisms explained": [
+                vid("rm4", "Reaction Mechanisms Explained: Rearrangement", "MechTutor", 70_000),
+            ],
+        }
+
+    def test_custom_topics_replace_textbook_topics(self):
+        self.scraper.results = self.custom_topic_results()
+        record = self.make(custom_topics=["Stereochemistry", "Reaction Mechanisms"])
+        # The playlist uses exactly the user's topics, marked as such.
+        self.assertEqual([t["name"] for t in record.topics], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertTrue(all(t["source"] == "user" for t in record.topics))
+        self.assertEqual(record.topics[0]["queries"], ["Stereochemistry lecture", "Stereochemistry explained"])
+        # Only queries for the user's topics were searched.
+        self.assertEqual(
+            set(self.scraper.queries),
+            {
+                "Stereochemistry lecture", "Stereochemistry explained",
+                "Reaction Mechanisms lecture", "Reaction Mechanisms explained",
+            },
+        )
+        self.assertEqual(record.active_count(), 6)
+        self.assertEqual({v["topic"] for v in record.videos}, {"Stereochemistry", "Reaction Mechanisms"})
+        # Settings and description keep the custom topics too.
+        self.assertEqual(record.settings["custom_topics"], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertIn("Topics covered: Stereochemistry, Reaction Mechanisms.", record.description)
+        self.assertIn("Using your topics", [message for stage, message, _ in self.progress if stage == "topics"][0])
+
+    def test_custom_topics_are_kept_when_the_playlist_updates(self):
+        self.scraper.results = self.custom_topic_results()
+        record = self.make(custom_topics=["Stereochemistry", "Reaction Mechanisms"])
+        self.scraper.queries.clear()
+        self.scraper.results["Stereochemistry lecture"].append(
+            vid("st4", "Stereochemistry Lecture 4: Optical Activity", "NewChan", 40_000)
+        )
+        added = self.engine.update_playlist(record.id)
+        by_id = {v.video_id: v for v in added}
+        self.assertIn("st4", by_id)
+        self.assertEqual(by_id["st4"].topic, "Stereochemistry")
+        self.assertTrue(all(v.topic in ("Stereochemistry", "Reaction Mechanisms") for v in added))
+        # The update searched the user's topics again, not topics derived from the book.
+        self.assertEqual(
+            set(self.scraper.queries),
+            {
+                "Stereochemistry lecture", "Stereochemistry explained",
+                "Reaction Mechanisms lecture", "Reaction Mechanisms explained",
+            },
+        )
+        stored = self.storage.get_playlist(record.id)
+        self.assertEqual([t["name"] for t in stored.topics], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertEqual(stored.settings["custom_topics"], ["Stereochemistry", "Reaction Mechanisms"])
+        self.assertEqual(stored.active_count(), 6 + len(added))
+
+    def test_blank_custom_topics_fall_back_to_textbook_topics(self):
+        record = self.make(custom_topics=["   ", ",", ""])
+        self.assertEqual([t["name"] for t in record.topics][:2], ["Organic Chemistry", "Biochemistry"])
+        self.assertEqual(record.settings["custom_topics"], [])
+
+    def test_build_options_parses_custom_topics(self):
+        opts = BuildOptions.from_settings(
+            self.settings, custom_topics="  1. Stereochemistry, reaction mechanisms\n\n- Stereochemistry\n"
+        )
+        self.assertEqual(opts.custom_topics, ["Stereochemistry", "reaction mechanisms"])
+        self.assertEqual(opts.to_dict()["custom_topics"], ["Stereochemistry", "reaction mechanisms"])
+        # Stored as a list in settings (e.g. in a saved playlist).
+        self.assertEqual(BuildOptions.from_settings({"custom_topics": ["A", "B"]}).custom_topics, ["A", "B"])
+        # Missing everywhere -> empty list, never a stringified default.
+        self.assertEqual(BuildOptions.from_settings({}).custom_topics, [])
+        self.assertEqual(BuildOptions.from_settings(None).custom_topics, [])
+
+    def test_custom_topics_are_capped(self):
+        names = [f"Topic {i}" for i in range(MAX_CUSTOM_TOPICS + 5)]
+        opts = BuildOptions.from_settings(self.settings, custom_topics=names)
+        self.assertEqual(len(opts.custom_topics), MAX_CUSTOM_TOPICS)
+        self.assertEqual(opts.custom_topics[-1], f"Topic {MAX_CUSTOM_TOPICS - 1}")
 
     # -- updates ---------------------------------------------------------
     def test_check_and_update_local_playlist(self):

@@ -15,7 +15,7 @@ from __future__ import annotations
 import functools
 import logging
 import threading
-from dataclasses import asdict, dataclass, fields
+from dataclasses import MISSING, asdict, dataclass, field, fields
 from datetime import timedelta
 from typing import Any, Callable, Optional, Sequence
 
@@ -26,7 +26,14 @@ from .book_search import BookFinder
 from .curation import select_videos, selection_report
 from .models import Book, PlaylistRecord, Topic, Video, iso, utc_now
 from .storage import Storage
-from .topics import build_queries, extract_topics, plan_summary
+from .topics import (
+    MAX_CUSTOM_TOPICS,
+    build_queries,
+    extract_topics,
+    parse_topic_list,
+    plan_summary,
+    topics_from_names,
+)
 from .youtube_api import NotSignedIn, QuotaExceeded, YouTubeClient, YouTubeError
 from .youtube_scraper import ScrapeError, YouTubeScraper
 
@@ -59,13 +66,22 @@ class BuildOptions:
     update_interval_hours: int = 24
     max_new_per_update: int = 4
     results_per_query: int = 20
+    #: Topics supplied by the user (empty = derive them from the textbooks).
+    custom_topics: list[str] = field(default_factory=list)
 
     @classmethod
     def from_settings(cls, settings: Optional[dict[str, Any]], **overrides: Any) -> "BuildOptions":
         s = settings or {}
         data: dict[str, Any] = {}
         for f in fields(cls):
-            value = s.get(f.name, f.default)
+            if f.name in s:
+                value = s[f.name]
+            elif f.default is not MISSING:
+                value = f.default
+            elif f.default_factory is not MISSING:
+                value = f.default_factory()
+            else:  # pragma: no cover - every field has a default
+                continue
             try:
                 if f.type in ("int", int):
                     value = int(value)
@@ -73,10 +89,12 @@ class BuildOptions:
                     value = float(value)
                 elif f.type in ("bool", bool):
                     value = bool(value)
+                elif f.type in ("list[str]", "list", list):
+                    value = parse_topic_list(value)
                 else:
                     value = str(value)
             except (TypeError, ValueError):
-                value = f.default
+                value = f.default_factory() if f.default_factory is not MISSING else f.default
             data[f.name] = value
         data.update({k: v for k, v in overrides.items() if v is not None})
         opts = cls(**data)
@@ -92,6 +110,7 @@ class BuildOptions:
         opts.update_interval_hours = max(1, min(720, opts.update_interval_hours))
         opts.max_new_per_update = max(1, min(25, opts.max_new_per_update))
         opts.results_per_query = max(5, min(20, opts.results_per_query))
+        opts.custom_topics = parse_topic_list(opts.custom_topics)[:MAX_CUSTOM_TOPICS]
         return opts
 
     def to_dict(self) -> dict[str, Any]:
@@ -222,6 +241,7 @@ class PlaylistEngine:
         for name in (
             "videos_per_topic", "max_videos", "max_topics", "queries_per_topic",
             "min_duration_seconds", "max_duration_seconds", "max_per_channel", "min_score",
+            "custom_topics",
         ):
             if name in stored and stored[name] not in (None, ""):
                 overrides[name] = stored[name]
@@ -335,8 +355,14 @@ class PlaylistEngine:
         book_list = enriched
 
         # 2) topics ------------------------------------------------------------
-        topics = extract_topics(book_list, max_topics=opts.max_topics, queries_per_topic=opts.queries_per_topic)
-        self._emit(progress, "topics", f"Topics: {plan_summary(topics)}", 0.11)
+        if opts.custom_topics:
+            # The user supplied their own topics: use them instead of deriving
+            # topics from the textbook metadata.
+            topics = topics_from_names(opts.custom_topics, queries_per_topic=opts.queries_per_topic)
+            self._emit(progress, "topics", f"Using your topics: {plan_summary(topics)}", 0.11)
+        else:
+            topics = extract_topics(book_list, max_topics=opts.max_topics, queries_per_topic=opts.queries_per_topic)
+            self._emit(progress, "topics", f"Topics: {plan_summary(topics)}", 0.11)
 
         # 3) search YouTube ------------------------------------------------------
         candidates, errors = self._collect_candidates(

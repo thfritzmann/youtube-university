@@ -8,6 +8,7 @@ import io
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from youtube_university import cli
 from youtube_university.models import Book
@@ -116,6 +117,117 @@ class BookFileTests(unittest.TestCase):
         self.assertEqual(args.book, ["9780470169827"])
         args = parser.parse_args(["topics", "--book-file", "a.txt", "--book-file", "b.txt"])
         self.assertEqual(args.book_file, ["a.txt", "b.txt"])
+
+
+class RecordingEngine:
+    """Engine stub that records the BuildOptions passed to create_playlist."""
+
+    def __init__(self, finder):
+        self.finder = finder
+        self.settings = {}
+        self.options = None
+        self.name = None
+        self.closed = False
+
+    def create_playlist(self, name, books, options=None, publish=True, description="", on_progress=None):
+        self.name = name
+        self.options = options
+        return StubRecord()
+
+    def close(self):
+        self.closed = True
+
+
+class StubRecord:
+    name = "My playlist"
+    id = "abc123"
+    youtube_url = ""
+    next_update_at = ""
+
+    def active_count(self):
+        return 0
+
+    def topic_objects(self):
+        return []
+
+
+class CustomTopicsCliTests(unittest.TestCase):
+    def test_topics_option_parsed_for_create_and_topics(self):
+        parser = cli.build_parser()
+        args = parser.parse_args(["create", "P", "--book", "9780470169827", "--topics", "A, B", "--topic", "C"])
+        self.assertEqual(args.topics, "A, B")
+        self.assertEqual(args.topic, ["C"])
+        args = parser.parse_args(["topics", "--topics", "A; B", "--topic", "C"])
+        self.assertEqual(args.topics, "A; B")
+        self.assertEqual(args.topic, ["C"])
+
+    def test_custom_topics_helper_merges_and_dedupes(self):
+        args = argparse.Namespace(
+            topics="Organic Chemistry, stereochemistry\n- Stereochemistry",
+            topic=["Reaction Mechanisms", "Organic Chemistry"],
+        )
+        self.assertEqual(
+            cli._custom_topics(args), ["Organic Chemistry", "stereochemistry", "Reaction Mechanisms"]
+        )
+        self.assertEqual(cli._custom_topics(argparse.Namespace()), [])
+
+    def test_custom_topics_capped_with_note_on_stderr(self):
+        from youtube_university.topics import MAX_CUSTOM_TOPICS
+
+        names = ", ".join(f"Topic {i}" for i in range(MAX_CUSTOM_TOPICS + 3))
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            result = cli._custom_topics(argparse.Namespace(topics=names))
+        self.assertEqual(len(result), MAX_CUSTOM_TOPICS)
+        self.assertIn(f"first {MAX_CUSTOM_TOPICS}", err.getvalue())
+
+    def test_topics_command_previews_custom_topics_without_books(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                code = cli.main([
+                    "--data-dir", tmp, "topics",
+                    "--topics", "Stereochemistry, Reaction Mechanisms", "--queries-per-topic", "1",
+                ])
+            self.assertEqual(code, 0)
+            out = buf.getvalue()
+        self.assertIn("Using your topics", out)
+        self.assertIn("Stereochemistry  [user]", out)
+        self.assertIn("search: Stereochemistry lecture", out)
+        self.assertIn("Reaction Mechanisms  [user]", out)
+        self.assertIn("search: Reaction Mechanisms lecture", out)
+
+    def test_topics_command_requires_books_or_topics(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = cli.main(["--data-dir", tmp, "topics"])
+        self.assertEqual(code, 1)
+        self.assertIn("--topics", err.getvalue())
+
+    def test_create_passes_custom_topics_into_build_options(self):
+        book = make_book("9780470169827", "Organic Chemistry")
+        engine = RecordingEngine(FakeFinder([book]))
+        buf = io.StringIO()
+        with mock.patch.object(cli, "_make_engine", return_value=engine), contextlib.redirect_stdout(buf):
+            code = cli.main([
+                "--data-dir", ".", "create", "My playlist", "--book", "9780470169827",
+                "--topics", "Stereochemistry, Reaction Mechanisms", "--topic", "NMR Spectroscopy", "--local",
+            ])
+        self.assertEqual(code, 0)
+        self.assertEqual(engine.name, "My playlist")
+        self.assertEqual(
+            engine.options.custom_topics, ["Stereochemistry", "Reaction Mechanisms", "NMR Spectroscopy"]
+        )
+        self.assertTrue(engine.closed)
+
+    def test_create_without_topics_leaves_custom_topics_empty(self):
+        book = make_book("9780470169827", "Organic Chemistry")
+        engine = RecordingEngine(FakeFinder([book]))
+        with mock.patch.object(cli, "_make_engine", return_value=engine), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(["--data-dir", ".", "create", "My playlist", "--book", "9780470169827", "--local"])
+        self.assertEqual(code, 0)
+        self.assertEqual(engine.options.custom_topics, [])
 
 
 if __name__ == "__main__":

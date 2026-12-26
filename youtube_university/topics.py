@@ -17,7 +17,7 @@ duplicates of an already-picked topic are dropped.
 from __future__ import annotations
 
 import re
-from typing import Iterable, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 from .models import Book, Topic
 
@@ -391,6 +391,80 @@ def build_queries(topic: str, count: int = 2) -> list[str]:
         if len(queries) >= count:
             break
     return queries
+
+
+#: Upper bound on the topics a user may supply by hand for one playlist.
+MAX_CUSTOM_TOPICS = 30
+
+# Leading list markers people paste from notes/spreadsheets: "-", "*", "•",
+# "1.", "2)", "(3)", "4:". A decimal like "3.5" is not treated as a marker.
+_TOPIC_LIST_MARKER = re.compile(r"^\s*(?:[-–—*•·]+|\d+\s*[.):\]](?!\d)|\(\d+\))\s*")
+
+
+def clean_topic_name(name: str) -> str:
+    """Normalise one user-supplied topic name (strip markers, collapse spaces)."""
+    text = _TOPIC_LIST_MARKER.sub("", str(name or ""))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text.strip(" .,;:-–—")[:120]
+
+
+def parse_topic_list(text: Any, max_topics: Optional[int] = None) -> list[str]:
+    """Parse a user-typed list of topics.
+
+    Accepts text with one topic per line, or topics separated by commas or
+    semicolons. Leading list markers ("1.", "-", "•", "(2)") are stripped,
+    whitespace is collapsed and duplicates are removed case-insensitively
+    (the first spelling wins).
+
+    A list/tuple input is treated as one topic per item (items are not split
+    on commas), which is what the CLI's repeatable ``--topic`` uses.
+    """
+    if not text:
+        return []
+    if isinstance(text, str):
+        raw_items: Iterable[Any] = re.split(r"[\r\n,;]+", text)
+    elif isinstance(text, (list, tuple, set, frozenset)):
+        raw_items = [item for item in text if item is not None]
+    else:
+        raw_items = re.split(r"[\r\n,;]+", str(text))
+
+    names: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_items:
+        name = clean_topic_name(raw)
+        if not name:
+            continue
+        key = name.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        names.append(name)
+        if max_topics is not None and len(names) >= max_topics:
+            break
+    return names
+
+
+def topics_from_names(
+    names: Sequence[str],
+    queries_per_topic: int = 2,
+    max_topics: int = MAX_CUSTOM_TOPICS,
+) -> list[Topic]:
+    """Turn the user's own topic names into :class:`Topic` objects.
+
+    Every topic gets the standard query templates and ``source="user"`` so it
+    is recognisable in the playlist record, description and CLI output.
+    """
+    topics: list[Topic] = []
+    for name in parse_topic_list(names, max_topics=max_topics):
+        topics.append(
+            Topic(
+                name=name,
+                queries=build_queries(name, queries_per_topic),
+                weight=1.0,
+                source="user",
+            )
+        )
+    return topics
 
 
 def concepts_in_text(text: str) -> list[str]:

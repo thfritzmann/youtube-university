@@ -23,11 +23,11 @@ The installer bundles Python, tkinter, Chrome automation and all dependencies, s
 ## What it does
 
 1. **Find textbooks** — search by keyword ("organic chemistry", "operating system concepts") or add a book directly by ISBN-10 / ISBN-13. Metadata comes from the Open Library API, the Google Books API (optional key) and, as a fallback/enrichment path, headless-Chrome page parsing of Open Library and Google Books.
-2. **Derive a coverage plan** — the book's subjects, main title and a curated textbook-concept lexicon are turned into an ordered list of topics with ready-made YouTube search queries (e.g. *Operating Systems* → `Operating Systems lecture`, `Operating Systems explained`). Library noise (Dewey numbers, call numbers, foreign-language headings, "Textbooks") is filtered out.
+2. **Derive a coverage plan** — the book's subjects, main title and a curated textbook-concept lexicon are turned into an ordered list of topics with ready-made YouTube search queries (e.g. *Operating Systems* → `Operating Systems lecture`, `Operating Systems explained`). Library noise (Dewey numbers, call numbers, foreign-language headings, "Textbooks") is filtered out. Prefer your own syllabus? Type a **list of topics** (in the *Topics (optional)* box or with `--topics`) and they are used instead of the derived ones.
 3. **Search YouTube in headless Chrome** — for every topic query a headless Chrome session loads YouTube's public search page ("Video" filter), reads the embedded `ytInitialData` JSON and extracts title, channel, duration, views, age and snippet for up to 20 videos.
 4. **Curate** — each candidate is scored for topic relevance, educational wording and popularity/freshness; clickbait wording, Shorts, livestreams and too-short videos are rejected. Videos are then chosen **round-robin across topics** (every topic gets its best video first) with a per-channel cap so one channel cannot dominate.
 5. **Create the playlist on YouTube** — Google sign-in uses the official OAuth 2.0 flow in your default browser. The playlist is created with an auto-written description (books, topics, ISBNs) and the selected videos are inserted via the YouTube Data API v3. You can also create a playlist **locally** and export it later.
-6. **Keep it alive** — each playlist remembers its topics, queries and every video ever added. A background updater re-runs the searches every N hours, appends genuinely new videos that pass the quality bar, and reschedules itself. "Check for new videos" previews without changing anything; "Prune unavailable" removes videos YouTube no longer serves.
+6. **Keep it alive** — each playlist remembers its topics (including any you supplied yourself), queries and every video ever added. A background updater re-runs the searches every N hours, appends genuinely new videos that pass the quality bar, and reschedules itself. "Check for new videos" previews without changing anything; "Prune unavailable" removes videos YouTube no longer serves.
 
 ---
 
@@ -48,7 +48,7 @@ python app.py            # or double-click start_app.bat
 
 On first launch the app creates `data/` and `data/settings.json`. The headless Chrome session starts on demand.
 
-Run the test suite (153 offline tests, no network/Chrome needed):
+Run the test suite (175 offline tests, no network/Chrome needed):
 
 ```bash
 python -m unittest discover -s tests -t .
@@ -65,7 +65,8 @@ python -m unittest discover -s tests -t .
    **＋ Import ISBNs…** takes a whole list at once: paste ISBN-10s/ISBN-13s (one per line, or separated by commas, tabs or spaces — rows copied from a spreadsheet or CSV work too) or use **Load from file…** to pick a `.txt` / `.csv`. A live counter shows how many valid ISBNs were detected; **Import** looks each one up in the background (the status bar shows progress and **Cancel** stops early, keeping the books found so far) and adds every textbook found to *Selected textbooks*. Invalid numbers and ISBNs with no metadata are listed in the summary at the end, and ISBNs that are already selected are skipped without another lookup.
 3. **Name the playlist** — a name is suggested from your first textbook; edit it freely.
 4. **Options** — videos per topic, maximum videos, minimum length (minutes) and privacy (`private` / `unlisted` / `public`).
-5. **Create playlist** — keep *Publish to my YouTube account* checked to create it on YouTube (ask you to create it locally if you are not signed in), then press **▶ Create playlist**. The status bar shows progress and the Activity log records every search and selection.
+5. **Topics (optional)** — leave the *Topics (optional)* box empty to derive the topics from the textbooks, or type your own list: one topic per line (commas and semicolons also work, and list markers such as `1.`, `-` or `•` are ignored). A live counter next to the label shows how many topics were recognised (up to 30 are used). Your topics **replace** the textbook-derived ones: every topic gets the usual searches (`Topic lecture`, `Topic explained`, …), the playlist description lists them, and the living-playlist updater keeps searching them in future updates. The topics in *My Playlists* are tagged *(your topic)*.
+6. **Create playlist** — keep *Publish to my YouTube account* checked to create it on YouTube (ask you to create it locally if you are not signed in), then press **▶ Create playlist**. The status bar shows progress and the Activity log records every search and selection. After a playlist is created the form is cleared, including the topics box.
 
 ### My Playlists tab
 
@@ -186,9 +187,10 @@ Everything the GUI does is available from the CLI (`python -m youtube_university
 search QUERY [--limit N] [--json]      Search textbooks by topic or ISBN
 isbn ISBN                              Look up an ISBN and preview its topic plan
 topics ISBN... | --book-file FILE ...   Show topics and YouTube queries for books
-    [--search QUERY]
+    [--search QUERY] [--topics "A, B" | --topic TOPIC ...]
 create NAME --book ISBN_OR_QUERY ...   Create a playlist (repeat --book for several books)
     [--book-file FILE ...]               ...or load ISBNs from text/CSV files (one per line or comma separated)
+    [--topics "A, B" | --topic TOPIC ...]  ...and/or supply your own topics (replaces the book-derived ones)
     [--videos-per-topic N] [--max-videos N] [--min-minutes N] [--max-per-channel N]
     [--max-topics N] [--queries-per-topic N] [--privacy private|unlisted|public]
     [--update-hours N] [--max-new N] [--description TEXT] [--local]
@@ -221,6 +223,11 @@ python -m youtube_university.cli create "Operating Systems Companion" --book 978
 
 # Bulk: build a playlist from a text/CSV file of ISBNs (one per line or comma separated)
 python -m youtube_university.cli create "Reading List Companion" --book-file isbns.txt --local
+
+# Your own topics instead of the book-derived ones (comma, semicolon or newline separated; --topic is repeatable)
+python -m youtube_university.cli topics --topics "Stereochemistry, Reaction Mechanisms"
+python -m youtube_university.cli create "Organic Chemistry — Exam Prep" --book 9780470169827 \
+    --topics "Stereochemistry, Reaction Mechanisms, NMR Spectroscopy" --topic "Retrosynthesis" --local
 
 # Publish it to YouTube later (after `signin`)
 python -m youtube_university.cli signin
@@ -295,7 +302,7 @@ The table below refers to the data folder as `data/` — that is the project fol
 | File | Contents |
 | --- | --- |
 | `settings.json` | Preferences (table above). |
-| `playlists.json` | Playlist records: books, topics + queries, videos (score, reason, topic, position, added time, YouTube item id, status), build options, timestamps, auto-update settings. |
+| `playlists.json` | Playlist records: books, topics + queries (topics you supplied yourself are stored with `source: "user"`), videos (score, reason, topic, position, added time, YouTube item id, status), build options (including any `custom_topics`), timestamps, auto-update settings. |
 | `library.json` | Books added through playlists. |
 | `token.json` | Google OAuth refresh token (created by sign-in; delete or *Sign out* to revoke locally). |
 | `*.corrupt` | Any unreadable JSON file is moved aside instead of crashing the app. |
@@ -320,7 +327,7 @@ youtube university/
 │  ├─ storage.py              thread-safe atomic JSON persistence
 │  ├─ browser.py              headless Chrome wrapper (Selenium, shared session)
 │  ├─ book_search.py          Open Library / Google Books / Chrome page parsers + ranking
-│  ├─ topics.py               topic extraction, subject cleaning, concept lexicon, queries
+│  ├─ topics.py               topic extraction, user topic lists, subject cleaning, concept lexicon, queries
 │  ├─ youtube_scraper.py      YouTube search via headless Chrome + ytInitialData parsing
 │  ├─ curation.py             video scoring and round-robin selection
 │  ├─ youtube_api.py          Google sign-in (OAuth) + YouTube Data API operations
@@ -343,7 +350,7 @@ youtube university/
 │  └─ version_info.txt        exe version resource (regenerated by the build)
 ├─ .github/workflows/
 │  └─ release.yml             CI: test → build installer → attach to GitHub Release on v* tags
-└─ tests/                     153 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, Telegram notifications)
+└─ tests/                     175 unittest tests (ISBN, topics, parsing, curation, storage, engine, updater, app updates, branding, YouTube API inserts, CLI book files, custom topics, Telegram notifications)
 ```
 
 ---
@@ -409,7 +416,7 @@ Manual release without CI: build locally with `python packaging/build_installer.
 | Google Books API answers 429 | Anonymous Google Books quota is shared and often exhausted. The app automatically cools down for 30 minutes and continues with Open Library; add a `google_books_api_key` in Settings for reliable Google Books access. |
 | *No suitable videos were found* | Lower **Min length (min)** or the `min_score` setting; add another textbook for more topics; some niche books have little on YouTube. |
 | No textbooks found | Try a broader phrase; Open Library occasionally rate-limits — wait and retry; add the book directly by ISBN. |
-| A book's topics look odd | Catalog subjects vary by edition. Try another edition or ISBN; topics come from the cleaned subjects, title, and concept lexicon. |
+| A book's topics look odd | Catalog subjects vary by edition. Try another edition or ISBN; topics come from the cleaned subjects, title, and concept lexicon. Or type the topics you want in the **Topics (optional)** box (CLI: `--topics "Topic A, Topic B"`) to override them completely. |
 | *Check for updates* says the latest version even though a release exists | The updater reads GitHub's `releases/latest` endpoint, which ignores drafts and pre-releases. Make sure the release is published (not a draft, not marked pre-release) and its version tag (e.g. `v1.0.1`) is higher than the running version. |
 | *Could not check for updates* | No internet, GitHub unreachable, or the rate limit for anonymous API requests was hit (60/hour per IP); try again later or open the release page manually. |
 | Windows SmartScreen warns when running the installer | Expected for an unsigned installer: **More info → Run anyway**. |
@@ -419,6 +426,6 @@ Manual release without CI: build locally with `python packaging/build_installer.
 
 - YouTube has no unauthenticated search API; the app reads **public** YouTube search result pages with a headless browser as you request them. That is fine for personal, interactive use — do not run it as a high-volume crawler or in a loop for many books at once. Your mileage may vary if YouTube changes its page structure (parsing is centralised in `youtube_scraper.py` and covered by fixture tests).
 - YouTube Data API quota is limited (see above); every insert is one API call.
-- Topic extraction is heuristic. It deliberately filters cataloguing jargon, call numbers and foreign-language headings, but some editions carry noisy subjects; adding a second textbook on the same subject usually improves the topic plan.
+- Topic extraction is heuristic. It deliberately filters cataloguing jargon, call numbers and foreign-language headings, but some editions carry noisy subjects; adding a second textbook on the same subject usually improves the topic plan, and the **Topics (optional)** box lets you supply the exact topics you want for a playlist.
 - Google sign-in is completed in your own browser via OAuth; the app never handles your Google password. Published playlists default to **private**.
 - Not affiliated with YouTube or Google. Respect YouTube's Terms of Service and the rights of video creators; playlists simply link to videos on YouTube.
