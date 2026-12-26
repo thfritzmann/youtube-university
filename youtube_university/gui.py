@@ -106,10 +106,10 @@ class App:
         # ---- tk vars ---------------------------------------------------------
         self.search_var = tk.StringVar()
         self.name_var = tk.StringVar()
-        self.videos_per_topic_var = tk.StringVar(value=str(self.settings.get("videos_per_topic", 2)))
-        self.max_videos_var = tk.StringVar(value=str(self.settings.get("max_videos", 25)))
+        self.videos_per_topic_var = tk.StringVar(value=str(self.settings.get("videos_per_topic", 10)))
+        self.max_videos_var = tk.StringVar(value=str(self.settings.get("max_videos", 100)))
         self.min_minutes_var = tk.StringVar(value=str(max(0, int(self.settings.get("min_duration_seconds", 180)) // 60)))
-        self.privacy_var = tk.StringVar(value=str(self.settings.get("privacy", "private")))
+        self.privacy_var = tk.StringVar(value=str(self.settings.get("privacy", "unlisted")))
         self.publish_var = tk.BooleanVar(value=True)
         self.topics_count_var = tk.StringVar(value="")
         self.account_var = tk.StringVar(value="Not signed in")
@@ -1448,7 +1448,7 @@ class App:
             videos_per_topic=per_topic,
             max_videos=max_videos,
             min_duration_seconds=min_minutes * 60,
-            privacy=self.privacy_var.get() if self.privacy_var.get() in PRIVACY_CHOICES else "private",
+            privacy=self.privacy_var.get() if self.privacy_var.get() in PRIVACY_CHOICES else "private",  # invalid input fails closed
             custom_topics=custom_topics,
             auto_update=True,
         )

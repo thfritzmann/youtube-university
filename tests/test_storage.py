@@ -18,7 +18,11 @@ class TestStorage(unittest.TestCase):
     def test_settings_defaults_and_roundtrip(self):
         settings = self.storage.load_settings()
         self.assertEqual(settings["max_topics"], config.DEFAULT_SETTINGS["max_topics"])
-        self.assertEqual(settings["videos_per_topic"], 2)
+        # Fresh-install defaults for the playlist setup options.
+        self.assertEqual(settings["videos_per_topic"], 10)
+        self.assertEqual(settings["max_videos"], 100)
+        self.assertEqual(settings["min_duration_seconds"], 180)
+        self.assertEqual(settings["privacy"], "unlisted")
         updated = self.storage.update_settings({"max_videos": 40, "privacy": "unlisted"})
         self.assertEqual(updated["max_videos"], 40)
         self.assertEqual(updated["privacy"], "unlisted")

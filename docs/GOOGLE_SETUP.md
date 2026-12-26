@@ -95,7 +95,7 @@ So a typical 25-video playlist costs about 1,300 units, and the default quota al
 
 Using only the `youtube` scope, YouTube University can:
 
-- create playlists in your account (new ones default to **private**),
+- create playlists in your account (new ones default to **unlisted**),
 - add videos to and remove videos from the playlists it manages (it stores the playlist/video item IDs it created),
 - read your playlists for reconciliation and updates,
 - delete a YouTube playlist **only** when you explicitly choose *Delete from YouTube*.

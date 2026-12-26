@@ -319,7 +319,7 @@ class PlaylistRecord:
     books: list[dict[str, Any]] = field(default_factory=list)
     topics: list[dict[str, Any]] = field(default_factory=list)
     youtube_playlist_id: str = ""
-    privacy: str = "private"
+    privacy: str = "unlisted"
     videos: list[dict[str, Any]] = field(default_factory=list)
     settings: dict[str, Any] = field(default_factory=dict)  # build options snapshot
     created_at: str = field(default_factory=iso)
@@ -416,7 +416,7 @@ class PlaylistRecord:
             books=list(data.get("books") or []),
             topics=list(data.get("topics") or []),
             youtube_playlist_id=str(data.get("youtube_playlist_id") or ""),
-            privacy=str(data.get("privacy") or "private"),
+            privacy=str(data.get("privacy") or "unlisted"),
             videos=list(data.get("videos") or []),
             settings=dict(data.get("settings") or {}),
             created_at=str(data.get("created_at") or iso()),

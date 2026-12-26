@@ -286,7 +286,7 @@ class YouTubeClient:
     # ------------------------------------------------------------------
     # Playlists
     # ------------------------------------------------------------------
-    def create_playlist(self, title: str, description: str = "", privacy: str = "private") -> str:
+    def create_playlist(self, title: str, description: str = "", privacy: str = "unlisted") -> str:
         """Create an empty playlist and return its YouTube playlist ID."""
         title = " ".join(str(title or "").split())[:150] or "YouTube University playlist"
         privacy = privacy if privacy in VALID_PRIVACY else "private"

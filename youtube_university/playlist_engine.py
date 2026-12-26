@@ -53,15 +53,15 @@ class CancelledError(EngineError):
 
 @dataclass
 class BuildOptions:
-    videos_per_topic: int = 2
-    max_videos: int = 25
+    videos_per_topic: int = 10
+    max_videos: int = 100
     max_topics: int = 5
     queries_per_topic: int = 2
     min_duration_seconds: int = 180
     max_duration_seconds: int = 0
     max_per_channel: int = 2
     min_score: float = 1.0
-    privacy: str = "private"
+    privacy: str = "unlisted"
     auto_update: bool = True
     update_interval_hours: int = 24
     max_new_per_update: int = 4
@@ -664,7 +664,7 @@ class PlaylistEngine:
             raise NotSignedIn("Sign in with Google first to export this playlist.")
         active = record.active_videos()
         self._emit(progress, "publish", "Creating playlist on YouTube…", 0.1)
-        yt_id = self.youtube.create_playlist(record.name, record.description, record.privacy or "private")
+        yt_id = self.youtube.create_playlist(record.name, record.description, record.privacy or "unlisted")
         try:
             self._emit(progress, "publish", f"Uploading {len(active)} videos…", 0.3)
             added, _failed = self.youtube.add_videos(yt_id, [v.video_id for v in active])

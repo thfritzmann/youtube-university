@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 APP_NAME = "YouTube University"
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 #: GitHub repository whose Releases power in-app updates (``owner/name``).
 GITHUB_REPO = "thfritzmann/youtube-university"
@@ -55,15 +55,15 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_topics": 5,
     "queries_per_topic": 2,
     # Video selection
-    "videos_per_topic": 2,
-    "max_videos": 25,
-    "min_duration_seconds": 180,
+    "videos_per_topic": 10,
+    "max_videos": 100,
+    "min_duration_seconds": 180,  # 3 minutes
     "max_duration_seconds": 0,  # 0 = no upper limit
     "max_per_channel": 2,
     "results_per_query": 20,
     "min_score": 1.0,
     # New playlist defaults
-    "privacy": "private",
+    "privacy": "unlisted",
     # Living-playlist updates
     "max_new_per_update": 4,
     "update_interval_hours": 24,

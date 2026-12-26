@@ -189,6 +189,17 @@ class EngineTests(unittest.TestCase):
         )
 
     # -- create ----------------------------------------------------------
+    def test_default_options(self):
+        opts = BuildOptions()
+        self.assertEqual((opts.videos_per_topic, opts.max_videos, opts.min_duration_seconds, opts.privacy),
+                         (10, 100, 180, "unlisted"))
+        from_defaults = BuildOptions.from_settings(config.deep_copy_defaults())
+        self.assertEqual(
+            (from_defaults.videos_per_topic, from_defaults.max_videos, from_defaults.min_duration_seconds, from_defaults.privacy),
+            (10, 100, 180, "unlisted"),
+        )
+        self.assertEqual(BuildOptions.from_settings({}).privacy, "unlisted")
+
     def test_topics_from_book(self):
         names = [t.name for t in extract_topics([BOOK], max_topics=5, queries_per_topic=2)]
         self.assertEqual(names[:2], ["Organic Chemistry", "Biochemistry"])
@@ -232,7 +243,7 @@ class EngineTests(unittest.TestCase):
         self.assertTrue(record.youtube_playlist_id)
         yt = self.youtube.playlists[record.youtube_playlist_id]
         self.assertEqual(yt["title"], "Organic Chemistry Companion")
-        self.assertEqual(yt["privacy"], "private")
+        self.assertEqual(yt["privacy"], "unlisted")
         self.assertEqual([it["video_id"] for it in yt["items"]], [v["video_id"] for v in record.videos])
         self.assertEqual(record.videos[0]["playlist_item_id"], "IT1")
         self.assertEqual(record.youtube_url, f"https://www.youtube.com/playlist?list={record.youtube_playlist_id}")
